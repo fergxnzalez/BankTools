@@ -18,6 +18,7 @@ from gui.balances_tab import BalancesTab  # noqa: E402
 from gui.banks_tab import BanksTab  # noqa: E402
 from gui.convert_tab import StatementsTab  # noqa: E402
 from gui.library_tab import LibraryTab  # noqa: E402
+from gui.menu import build_menu  # noqa: E402
 from gui.problems_panel import ProblemsTab  # noqa: E402
 from gui.settings_tab import SettingsTab  # noqa: E402
 from gui.update_bar import UpdateBar  # noqa: E402
@@ -72,6 +73,8 @@ def build_window(root, background=True):
     notebook.add(banks_page, text="Banks")
     notebook.add(settings, text="Settings")
     problems.refresh()           # shows the number of problems in the tab titles
+    build_menu(root, notebook, {"convert": convert, "library": library_tab, "viewer": viewer, "balances": balances,
+                                "banks": banks_page, "settings": settings, "problems": problems}, update_bar)
 
     if background:
         if TkinterDnD is None:  # drag and drop not installed yet (e.g. after an update): try once, quietly

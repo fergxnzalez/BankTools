@@ -1,5 +1,12 @@
 # BankTools – changes
 
+## 2.0.1
+- Menu bar (on a Mac, at the top of the screen):
+  File (add statements, open a CSV, open the output / Library folder), View (go to any tab, Problems),
+  Tools (Anonymize a file…, convert the Problems again, check for updates, install from ZIP),
+  Help (user guide, what's new, about).
+- Keyboard shortcuts: Ctrl/Cmd+O add statements, Ctrl/Cmd+1…6 change tab.
+
 ## 2.0.0
 - Updates from GitHub: when a new version exists, the bottom bar shows "Update to …" (and "What's new").
   One click downloads it, checks it and installs it. Banks created with Claude, the Library, results,

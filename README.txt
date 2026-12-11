@@ -9,8 +9,14 @@ One window, six tabs. Everything runs on this computer (no Internet needed once 
   Average balances   annual / quarterly average balances report from an Excel file
   Banks              Problems (every PDF that could not be converted, until it converts) and
                      Readers (the banks BankTools reads, Working / Checked ticks); create or fix a
-                     reader with Claude - ONLY anonymized text is sent; anonymize a file
+                     reader with Claude - ONLY anonymized text is sent
   Settings           Claude API key, updates, Library folder
+Menu bar (on a Mac at the top of the screen):
+  File    add statements (Ctrl/Cmd+O), open a CSV in the Viewer, open the output / Library folder
+  View    go to a tab (Ctrl/Cmd+1 ... 6), Problems
+  Tools   Anonymize a file... (safe copy to send a new layout to the developer), convert the
+          Problems again, check for updates, install update from ZIP
+  Help    this guide, what's new, about
 Each tab has a "?" button with the details.
 
 INSTALLATION ON WINDOWS (Windows 10/11, 64-bit)

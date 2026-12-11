@@ -52,8 +52,7 @@ class BanksTab(ttk.Frame):
         for label, command, style in (("Fix with Claude...", self.fix, "Accent.TButton"),
                                       ("Restore previous", self.restore, None),
                                       ("Open in Viewer", self.open_viewer, None),
-                                      ("Refresh", self.refresh, None),
-                                      ("Anonymize a file...", self.anonymize, None)):
+                                      ("Refresh", self.refresh, None)):
             b = ttk.Button(bottom, text=label, command=command, **({"style": style} if style else {}))
             b.pack(side="left", padx=(0, 8))
             if style:
@@ -110,13 +109,8 @@ class BanksTab(ttk.Frame):
 
     def anonymize(self):
         """Safe copy of a statement or an Excel file, e.g. to send a new layout to the developer."""
-        from gui.anonymize_tab import AnonymizeTab
-        win = tk.Toplevel(self)
-        win.title("Anonymize a file")
-        win.geometry("820x600")
-        win.configure(background=theme.C["bg"])
-        AnonymizeTab(win).pack(fill="both", expand=True)
-        win.transient(self.winfo_toplevel())
+        from gui.anonymize_tab import open_window
+        open_window(self)
 
     def open_viewer(self):
         item = self._selected()

@@ -67,3 +67,14 @@ class AnonymizeTab(ttk.Frame):
         else:
             messagebox.showinfo(APP_NAME, f"{len(done)} anonymized copy(ies) created next to the "
                                           "original(s).\n\nOpen them and check them before sending them.")
+
+
+def open_window(parent):
+    """The anonymizer in its own window (Tools > Anonymize a file...)."""
+    win = tk.Toplevel(parent)
+    win.title("Anonymize a file")
+    win.geometry("820x600")
+    win.configure(background=theme.C["bg"])
+    AnonymizeTab(win).pack(fill="both", expand=True)
+    win.transient(parent.winfo_toplevel())
+    return win
