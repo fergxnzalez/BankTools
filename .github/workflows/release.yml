@@ -1,13 +1,16 @@
-# Publishes a BankTools release when a tag vX.Y.Z is pushed:
-#   1. the tag must match the VERSION file,
+# Publishes a BankTools release when VERSION changes on main (or by hand: Actions > Release > Run):
+#   1. if release vX.Y.Z (X.Y.Z = VERSION) already exists, nothing happens,
 #   2. every automatic test must pass,
-#   3. BankTools_X.Y.Z.zip (+ .sha256) is attached to the release with the notes of CHANGELOG.md.
+#   3. the tag vX.Y.Z and the release are created, with BankTools_X.Y.Z.zip (+ .sha256) and the
+#      notes of CHANGELOG.md.
 # The app (Settings / bottom bar) downloads that ZIP and checks the SHA-256 before installing.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -25,13 +28,21 @@ jobs:
       - name: Install libraries
         run: pip install -r requirements.txt -r requirements-pdf.txt reportlab
 
-      - name: Tag matches VERSION
-        run: test "v$(tr -d '[:space:]' < VERSION)" = "$GITHUB_REF_NAME"
+      - name: Already published?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(tr -d '[:space:]' < VERSION)
+          if gh release view "v${VER}" >/dev/null 2>&1; then echo "exists=yes" >> "$GITHUB_OUTPUT"; \
+          else echo "exists=no" >> "$GITHUB_OUTPUT"; fi
 
       - name: Automatic tests
+        if: steps.check.outputs.exists == 'no'
         run: python tests.py
 
       - name: Package
+        if: steps.check.outputs.exists == 'no'
         run: |
           VER=$(tr -d '[:space:]' < VERSION)
           mkdir dist
@@ -46,9 +57,10 @@ jobs:
           PY
 
       - name: Publish
+        if: steps.check.outputs.exists == 'no'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(tr -d '[:space:]' < VERSION)
-          gh release create "$GITHUB_REF_NAME" "dist/BankTools_${VER}.zip" "dist/BankTools_${VER}.zip.sha256" \
-            --title "BankTools ${VER}" --notes-file dist/notes.md
+          gh release create "v${VER}" "dist/BankTools_${VER}.zip" "dist/BankTools_${VER}.zip.sha256" \
+            --target "$GITHUB_SHA" --title "BankTools ${VER}" --notes-file dist/notes.md
