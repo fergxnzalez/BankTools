@@ -115,40 +115,38 @@ def escribir_csv(ext: Extracto, ruta: Path) -> None:
 
 
 # --------------------------------------------------------------------------- texto de una página
-def _tolerancia_palabras(page) -> float | None:
-    """Algunos PDF no llevan espacios entre palabras: las separan solo con un hueco pequeño. Con la
-    tolerancia por defecto de pdfplumber (3 pt) esas palabras salen pegadas ("31October2023",
-    "CREDITCARDPAYMENT"). Devuelve una tolerancia menor si el PDF es de ese tipo (None = la normal)."""
-    chars = page.chars
-    huecos, tamanos = [], []
-    for a, b in zip(chars, chars[1:]):
-        if a["text"].isspace() or b["text"].isspace():
-            continue                       # con un espacio de verdad entre medias, ya se separan
-        if abs(a["top"] - b["top"]) > 1 or b["x0"] <= a["x0"]:
-            continue                       # otra línea u otro bloque
-        huecos.append((b["x0"] - a["x1"], a.get("size") or 8))
-        tamanos.append(a.get("size") or 8)
-    if not huecos:
-        return None
-    tamanos.sort()
-    tol = max(0.5, 0.1 * tamanos[len(tamanos) // 2])   # dentro de una palabra el hueco es casi 0
-    if tol >= 3:
-        return None
-    sin_espacio = sum(1 for h, _ in huecos if tol < h < 3)
-    if sin_espacio >= 10 and sin_espacio >= 0.02 * len(huecos):
-        return tol
-    return None
+# Algunos PDF no llevan espacios entre palabras: las separan solo con un hueco pequeño, y con la
+# tolerancia normal de pdfplumber (3 pt) salen pegadas ("31October2023", "TransactionDetails").
+# Una tolerancia menor las separa, pero en otros PDF parte palabras por el kerning ("W ithdrawal",
+# "Sum m ary"). Por eso: se extrae normal y solo si el texto sale pegado se prueban tolerancias
+# menores, quedándose con la que deja menos palabras pegadas + partidas.
+_RE_PEGADA = re.compile(r"[a-z][A-Z]|[A-Z]{2}[a-z]{2}|\d[A-Za-z]{3,}\d|[A-Za-z]{16,}")
+_RE_PARTIDA = re.compile(r"(?<![A-Za-z])[A-Za-z] (?=[a-z]{2})")
+TOLERANCIAS = (2, 1.5, 1.2, 1, 0.8)
+
+
+def _defectos(texto: str) -> tuple[int, int]:
+    """(palabras que parecen varias pegadas, palabras que parecen partidas)."""
+    return (sum(1 for t in texto.split() if _RE_PEGADA.search(t)), len(_RE_PARTIDA.findall(texto)))
 
 
 def texto_pagina(page) -> str:
     """Texto de la página con sus posiciones (layout), igual para los lectores y el anonimizador."""
-    try:
-        tol = _tolerancia_palabras(page)
-    except Exception:
-        tol = None
-    if tol is None:
-        return page.extract_text(layout=True) or ""
-    return page.extract_text(layout=True, x_tolerance=tol) or ""
+    base = page.extract_text(layout=True) or ""
+    pegadas, partidas = _defectos(base)
+    palabras = len(re.findall(r"[A-Za-z]{2,}", base))
+    if pegadas < 5 or pegadas < 0.03 * palabras:
+        return base                          # lo normal: el texto ya sale bien
+    mejor, puntos = base, pegadas + partidas
+    for tol in TOLERANCIAS:
+        try:
+            texto = page.extract_text(layout=True, x_tolerance=tol) or ""
+        except Exception:
+            continue
+        p, q = _defectos(texto)
+        if p + q < puntos:
+            mejor, puntos = texto, p + q
+    return mejor
 
 
 # --------------------------------------------------------------------------- PDF con contraseña

@@ -40,21 +40,29 @@ MESES_LARGOS = {m: i for i, m in enumerate(
     ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER",
      "OCTOBER", "NOVEMBER", "DECEMBER"], start=1)}
 
-RE_CABECERA = re.compile(r"^(?P<pre>\s*(?:(?P<ccy>\S+)\s+)?)Date\s+Transaction\s*Details\s+Deposit\s+"
-                         r"Withdrawal\s+Balance\s*$", re.I)
+
+
+def _flex(palabra: str) -> str:
+    """La palabra aunque el PDF la parta por el kerning ("W ithdrawal")."""
+    return r"\s?".join(re.escape(c) for c in palabra)
+
+
+_DEP, _WD, _BAL = _flex("Deposit"), _flex("Withdrawal"), _flex("Balance")
+RE_CABECERA = re.compile(r"^(?P<pre>\s*(?:(?P<ccy>\S+)\s+)?)Date\s+Transaction\s*Details\s+" + _DEP + r"\s+"
+                         + _WD + r"\s+" + _BAL + r"\s*$", re.I)
 RE_FECHA_EXTRACTO = re.compile(r"^\s*(\d{1,2})\s*([A-Za-z]+?)\s*(\d{4})\s*$")
 RE_FILA = re.compile(r"^\s*(?:(?P<cur>[A-Z]{3})\s+)?(?P<d>\d{1,2})\s*(?P<m>[A-Za-z]{3})(?![a-z\d])\s*(?P<resto>.*)$")
 RE_IMP = re.compile(r"(?<!\S)-?[\d,]*\d\.\d{2}(?:DR)?(?!\S)")
 RE_BF = re.compile(r"B/F\s*BALANCE|BALANCE\s*B/F|BROUGHT\s*FORWARD", re.I)
 RE_CF = re.compile(r"C/F\s*BALANCE|BALANCE\s*C/F|CARRIED\s*FORWARD", re.I)
-RE_FIN = re.compile(r"Total\s*Relationship\s*Balance|Important\s*Notice|^\s*Time\s*Deposits?\s*$|"
+RE_FIN = re.compile(r"Total\s*Relationship\s*Balance|Im\s?portant\s*Notice|^\s*Time\s*Deposits?\s*$|"
                     r"^\s*Deposit\s*Currency|^\s*The\s*\S+?\s*and\s*\S+?\s*Banking",
                     re.I)
 
 
 def detectar(texto: str) -> bool:
     return ("HSBC" in texto.upper() and RE_BF.search(texto) is not None
-            and re.search(r"Date\s+Transaction\s*Details\s+Deposit\s+Withdrawal\s+Balance", texto, re.I)
+            and re.search(r"Date\s+Transaction\s*Details\s+" + _DEP + r"\s+" + _WD + r"\s+" + _BAL, texto, re.I)
             is not None)
 
 
@@ -192,7 +200,7 @@ def leer(lineas: list[str], ruta_pdf=None):
             if t and not re.search(r"\d{3,}|Page\s+\d|Number|Branch", t, re.I):
                 titulo = t
             fin = lambda palabra: re.search(palabra, linea, re.I).end()  # noqa: E731
-            cols = (fin(r"Deposit"), fin(r"Withdrawal"), fin(r"Balance"))
+            cols = (fin(_DEP), fin(_WD), fin(_BAL))
             sangria = len(mh.group("pre"))
             soltar()
             moneda, pendiente, ultimo, ultima_fila = "", None, None, None

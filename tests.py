@@ -949,6 +949,23 @@ HSBC_CARD_LINES = """===== PÁGINA 1 =====
                    PURCHASES AND ADVANCES  :              1,340.40""".splitlines()
 
 
+HSBC_SPLIT_LINES = """===== PÁGINA 1 =====
+          MR JOHN SAMPLE                           Number :         123-456789-833
+          www.hsbc.com.hk
+                                                                    28 March 2024
+          HKD Savings
+          Date  Transaction Details             Deposit  W ithdrawal Balance
+          6 Mar B/F BALANCE                                         10,000.00
+          4 Mar CREDIT CARD PAYMENT
+                4500111122223333                           1,000.00 9,000.00
+          10 Mar CREDIT INTEREST                  10.00
+                CASH REBATE 3101
+                CREDIT AS REBATE                   5.00
+                POS HKD (17MAR24)S
+                SAMPLE SHOP                                  500.00 8,515.00
+          Im portant Notice""".splitlines()
+
+
 class HsbcGluedTextTests(unittest.TestCase):
     """Some HSBC PDFs have no spaces between words and several transactions per date."""
 
@@ -968,6 +985,41 @@ class HsbcGluedTextTests(unittest.TestCase):
         self.assertEqual(sav.movimientos[2].descripcion, 'CHEQUEDEPOSIT NC2310050001(05OCT23)')
         usd = result['Foreign Currency Savings USD']
         self.assertEqual([m.importe for m in usd.movimientos], [D('-9.36'), D('-100.00')])
+
+    def test_header_split_by_kerning_and_rebate_lines(self):
+        from bancos import BANCOS, hsbc
+        from bancos.comun import comprobar
+        self.assertEqual([b for b in BANCOS if b.detectar("\n".join(HSBC_SPLIT_LINES))], [hsbc])
+        [sav] = hsbc.leer(HSBC_SPLIT_LINES)
+        self.assertEqual(comprobar(sav), [])
+        self.assertEqual([(m.descripcion, m.importe) for m in sav.movimientos],
+                         [('CREDIT CARD PAYMENT 4500111122223333', D('-1000.00')), ('CREDIT INTEREST', D('10.00')),
+                          ('CASH REBATE 3101 CREDIT AS REBATE', D('5.00')),
+                          ('POS HKD (17MAR24)S SAMPLE SHOP', D('-500.00'))])
+
+    def test_kerned_words_are_not_split(self):
+        """A normal PDF (with spaces) whose letters have small gaps ('W' 'ithdrawal') stays as it is."""
+        try:
+            from reportlab.pdfbase.pdfmetrics import stringWidth
+            from reportlab.pdfgen import canvas
+            import pdfplumber
+        except ImportError:
+            self.skipTest('reportlab/pdfplumber not installed')
+        from bancos.comun import texto_pagina
+        tmp = Path(tempfile.mkdtemp())
+        c = canvas.Canvas(str(tmp / 'kerned.pdf'))
+        c.setFont('Helvetica', 8)
+        for i in range(15):
+            y = 800 - 12 * i
+            c.drawString(50, y, 'Date Transaction Details Deposit')
+            x = 50 + stringWidth('Date Transaction Details Deposit ', 'Helvetica', 8)
+            for piece in ('W', 'ithdrawal', ' Balance Sum', 'm', 'ary'):
+                c.drawString(x, y, piece)
+                x += stringWidth(piece, 'Helvetica', 8) + 1.0      # kerning-like gap
+        c.save()
+        with pdfplumber.open(tmp / 'kerned.pdf') as pdf:
+            first = next(l for l in texto_pagina(pdf.pages[0]).splitlines() if l.strip())
+        self.assertIn('Deposit Withdrawal Balance Summary', first)
 
     def test_words_are_separated_when_extracting(self):
         try:

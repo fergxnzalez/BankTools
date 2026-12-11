@@ -1,5 +1,10 @@
 # BankTools – changes
 
+## 2.1.1
+- Fix: since 2.1.0 some PDFs came out with words split in two ("W ithdrawal", "Sum m ary"), so HSBC
+  statements were not recognised. The text is now only re-separated when it really comes out glued.
+- HSBC Hong Kong: cash rebate lines and several transactions per date are read in every statement.
+
 ## 2.1.0
 - New: HSBC Hong Kong credit card statements (Premier Credit Card, Visa…) → the usual CSV.
   Purchases and charges negative, "CR" (payments to the card, refunds) positive; the balance is checked
