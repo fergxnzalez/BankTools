@@ -10,3 +10,4 @@ tests.py       export-ignore
 *.sh           text eol=lf
 *.bat          text eol=crlf
 *.ps1          text eol=crlf
+tools/ export-ignore

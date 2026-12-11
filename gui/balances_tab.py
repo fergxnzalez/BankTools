@@ -28,31 +28,35 @@ class BalancesTab(ttk.Frame):
 
     def add_group(self, name="", filters=(), focus=False):
         group = {'name': tk.StringVar(value=name or f"Group {len(self.groups) + 1}"), 'filters': []}
-        frame = ttk.LabelFrame(self.groups_frame, text=f"Filter group {len(self.groups) + 1}", padding=6)
-        frame.pack(fill="x", pady=(0, 6))
-        head = ttk.Frame(frame)
+        frame = ttk.Frame(self.groups_frame, style="Soft.TFrame", padding=12)
+        frame.pack(fill="x", pady=(0, 8))
+        head = ttk.Frame(frame, style="SoftPlain.TFrame")
         head.pack(fill="x")
-        ttk.Label(head, text="Sheet name:").pack(side="left")
-        ttk.Entry(head, textvariable=group['name'], width=32).pack(side="left", padx=6)
-        ttk.Button(head, text="Remove group", command=lambda: self.remove_group(group)).pack(side="right")
+        group['title'] = ttk.Label(head, text=f"Group {len(self.groups) + 1}", style="SoftTitle.TLabel")
+        group['title'].pack(side="left", padx=(0, 12))
+        ttk.Label(head, text="Sheet name", style="SoftMuted.TLabel").pack(side="left")
+        ttk.Entry(head, textvariable=group['name'], width=30).pack(side="left", padx=6)
+        ttk.Button(head, text="Remove group", command=lambda: self.remove_group(group),
+                   style="Small.TButton").pack(side="right")
         group['frame'] = frame
-        group['filters_frame'] = ttk.Frame(frame)
-        group['filters_frame'].pack(fill="x", pady=(4, 0))
-        ttk.Button(frame, text="+ Add filter", command=lambda: self.add_filter(group, focus=True)
-                   ).pack(anchor="w", pady=(4, 0))
+        group['filters_frame'] = ttk.Frame(frame, style="SoftPlain.TFrame")
+        group['filters_frame'].pack(fill="x", pady=(6, 0))
+        ttk.Button(frame, text="+ Add filter", command=lambda: self.add_filter(group, focus=True),
+                   style="Ghost.TButton").pack(anchor="w", pady=(4, 0))
         self.groups.append(group)
         for text in list(filters) or [""]:
             self.add_filter(group, text, focus=focus)
 
     def add_filter(self, group, text="", focus=False):
         var = tk.StringVar(value=text)
-        row = ttk.Frame(group['filters_frame'])
-        row.pack(fill="x", pady=1)
-        ttk.Label(row, text="Contains:").pack(side="left")
+        row = ttk.Frame(group['filters_frame'], style="SoftPlain.TFrame")
+        row.pack(fill="x", pady=2)
+        ttk.Label(row, text="Contains", style="SoftMuted.TLabel", width=10).pack(side="left")
         entry = ttk.Entry(row, textvariable=var, width=40)
         entry.pack(side="left", padx=6)
         item = (row, var)
-        ttk.Button(row, text="Remove", command=lambda: self.remove_filter(group, item)).pack(side="left")
+        ttk.Button(row, text="\u2715", command=lambda: self.remove_filter(group, item),
+                   style="Icon.TButton").pack(side="left")
         group['filters'].append(item)
         if focus:
             entry.focus_set()
@@ -65,7 +69,7 @@ class BalancesTab(ttk.Frame):
         group['frame'].destroy()
         self.groups.remove(group)
         for i, g in enumerate(self.groups, 1):
-            g['frame'].configure(text=f"Filter group {i}")
+            g['title'].configure(text=f"Group {i}")
 
     def __init__(self, parent):
         super().__init__(parent, padding=14)
@@ -87,57 +91,61 @@ class BalancesTab(ttk.Frame):
                 "Filter groups: each group creates one sheet with the transactions whose "
                 "'Account / Customer / Supplier' contains any of its filters.")
 
-        row = ttk.Frame(body)
-        row.pack(fill="x")
-        ttk.Entry(row, textvariable=self.path, state="readonly").pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="Select Excel...", command=self.choose).pack(side="left", padx=8)
-        zone = drop_zone(body, "Drop the input Excel file here (.xls / .xlsx)",
-                         lambda files: self.load_file(files[0]), (".xls", ".xlsx"))
-        if zone:
-            zone.pack(fill="x", pady=(6, 0))
+        source = card(body, "Input Excel", "accounting program export or a Bank / Account / Date / Balance table")
+        line = row(source)
+        image = theme.icon("big_excel")
+        if image is not None:
+            ttk.Label(line, image=image, style="Card.TLabel").pack(side="left", padx=(0, 14))
+        texts = row(line, side="left", fill="x", expand=True)
+        self.file_label = ttk.Label(texts, text="No file selected", style="Card.Bold.TLabel")
+        self.file_label.pack(anchor="w")
+        hint = "Drop the .xls / .xlsx file here, or select it." if DND_OK else "Select the .xls / .xlsx file."
+        ttk.Label(texts, text=hint, style="Card.Muted.TLabel").pack(anchor="w")
+        ttk.Button(line, text="Select Excel...", command=self.choose, style="Accent.TButton").pack(side="right")
+        self.path.trace_add("write", lambda *_: self.file_label.configure(
+            text=Path(self.path.get()).name if self.path.get() else "No file selected"))
+        for widget in (source, line, texts):
+            enable_drop(widget, lambda files: self.load_file(files[0]), (".xls", ".xlsx"))
 
-        row = ttk.Frame(body)
-        row.pack(fill="x", pady=8)
-        ttk.Label(row, text="Input sheet:").pack(side="left")
-        self.sheetbox = ttk.Combobox(row, textvariable=self.sheet, state="readonly", width=34)
-        self.sheetbox.pack(side="left", padx=(6, 20))
-        ttk.Label(row, text="Year to analyse:").pack(side="left")
-        ttk.Entry(row, textvariable=self.year, width=8).pack(side="left", padx=6)
+        line = row(source, pady=(14, 0))
+        ttk.Label(line, text="Input sheet", style="Card.Muted.TLabel").pack(side="left")
+        self.sheetbox = ttk.Combobox(line, textvariable=self.sheet, state="readonly", width=32)
+        self.sheetbox.pack(side="left", padx=(8, 24))
+        ttk.Label(line, text="Year to analyse", style="Card.Muted.TLabel").pack(side="left")
+        ttk.Entry(line, textvariable=self.year, width=8).pack(side="left", padx=8)
 
         self.opts = {k: tk.BooleanVar(value=v) for k, v in {
             'annual': True, 'quarter': True, 'closing': True, 'accounts': True, 'eur_daily': True,
             'detail': False}.items()}
         self.quarter_mode = tk.StringVar(value="all")
-        box = ttk.LabelFrame(body, text="Include in the output Excel", padding=8)
-        box.pack(fill="x")
-        ttk.Checkbutton(box, text="Annual average balance", variable=self.opts['annual']).pack(anchor="w")
-        qrow = ttk.Frame(box)
-        qrow.pack(anchor="w", fill="x")
-        ttk.Checkbutton(qrow, text="Quarterly average balances:", variable=self.opts['quarter']).pack(side="left")
-        ttk.Radiobutton(qrow, text="all quarters (Q1-Q4)", value="all",
+        box = card(body, "Include in the report", fill="x", pady=(12, 0))
+        ttk.Checkbutton(box, text="Annual average balance", variable=self.opts['annual'],
+                        style="Card.TCheckbutton").pack(anchor="w")
+        qrow = row(box, anchor="w", fill="x")
+        ttk.Checkbutton(qrow, text="Quarterly average balances:", variable=self.opts['quarter'],
+                        style="Card.TCheckbutton").pack(side="left")
+        ttk.Radiobutton(qrow, text="all quarters (Q1-Q4)", value="all", style="Card.TRadiobutton",
                         variable=self.quarter_mode).pack(side="left", padx=(8, 0))
-        ttk.Radiobutton(qrow, text="only the last quarter (Q4)", value="last",
+        ttk.Radiobutton(qrow, text="only the last quarter (Q4)", value="last", style="Card.TRadiobutton",
                         variable=self.quarter_mode).pack(side="left", padx=(12, 0))
         for key, label in [('closing', 'Opening and closing balances'),
                            ('accounts', 'Detail by account (besides the summary by currency)'),
                            ('eur_daily', 'Sheets in EUR (official rate of each date)'),
                            ('detail', 'Detail of periods, days and balance x days')]:
-            ttk.Checkbutton(box, text=label, variable=self.opts[key]).pack(anchor="w")
+            ttk.Checkbutton(box, text=label, variable=self.opts[key], style="Card.TCheckbutton").pack(anchor="w")
 
-        fbox = ttk.LabelFrame(body, text="Filter groups (one sheet each)", padding=8)
-        fbox.pack(fill="x", pady=(8, 0))
-        self.groups_frame = ttk.Frame(fbox)
-        self.groups_frame.pack(fill="x", pady=(4, 0))
+        fbox = card(body, "Filter groups", "one extra sheet per group", fill="x", pady=(12, 0))
+        ttk.Button(fbox.head, text="+ Add filter group", style="Small.TButton",
+                   command=lambda: self.add_group(focus=True)).pack(side="right")
+        self.groups_frame = row(fbox)
         self.groups = []      # [{'frame', 'name': StringVar, 'filters_frame', 'filters': [(row, StringVar)]}]
-        ttk.Button(fbox, text="+ Add filter group", style="Accent.TButton",
-                   command=lambda: self.add_group(focus=True)).pack(anchor="w", pady=(6, 0))
         for saved in self.load_groups():
             self.add_group(saved.get('name', ''), saved.get('filters', []))
 
         import cbuae_rates
         self.cbuae = cbuae_rates
-        ttk.Label(body, text=cbuae_rates.coverage(), style="Status.TLabel", wraplength=860,
-                  justify="left").pack(anchor="w", pady=(8, 0))
+        ttk.Label(body, text=cbuae_rates.coverage(), style="Status.TLabel", wraplength=820,
+                  justify="left").pack(anchor="w", pady=(10, 0))
 
         ttk.Button(bottom, text="Generate Excel report", command=self.generate,
                    style="Accent.TButton").pack(side="left")

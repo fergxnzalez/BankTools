@@ -38,49 +38,48 @@ class LibraryTab(ttk.Frame):
                 "the library (e.g. to Documents or a shared drive).")
 
         bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=(0, 6))
-        box = ttk.Combobox(bar, textvariable=self.group, state="readonly", width=30, values=list(self.GROUPS))
-        box.pack(side="left")
-        box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
-        box = ttk.Combobox(bar, textvariable=self.order, state="readonly", width=14,
-                           values=["Newest first", "Oldest first"])
-        box.pack(side="left", padx=8)
-        box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
-        ttk.Label(bar, text="Search:").pack(side="left", padx=(8, 4))
-        entry = ttk.Entry(bar, textvariable=self.search, width=24)
+        bar.pack(fill="x", pady=(0, 10))
+        ttk.Label(bar, text="Search", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        entry = ttk.Entry(bar, textvariable=self.search, width=28)
         entry.pack(side="left")
         entry.bind("<KeyRelease>", lambda _e: self.refresh())
-        ttk.Label(bar, textvariable=self.status, style="Status.TLabel").pack(side="right")
+        box = ttk.Combobox(bar, textvariable=self.order, state="readonly", width=13,
+                           values=["Newest first", "Oldest first"])
+        box.pack(side="right")
+        box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
+        box = ttk.Combobox(bar, textvariable=self.group, state="readonly", width=30, values=list(self.GROUPS))
+        box.pack(side="right", padx=8)
+        box.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
+        ttk.Label(bar, text="Group by", style="Muted.TLabel").pack(side="right")
 
         holder = ttk.Frame(self)
         holder.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(holder, columns=("rows", "net", "period", "sage", "tags", "check"),
-                                 selectmode="extended")
-        self.tree.heading("#0", text="Name", command=lambda: self.sort_by("#0"))
+        self.table_card = card(holder, padding=(8, 4, 4, 8), fill="both", expand=True)
+        self.tree, _frame = table(self.table_card, ("rows", "net", "period", "sage", "tags", "check"),
+                                  selectmode="extended")
+        _frame.pack(fill="both", expand=True)
+        self.tree.heading("#0", text="Name", anchor="w", command=lambda: self.sort_by("#0"))
         for col, title, width, anchor in (("rows", "Rows", 60, "e"), ("net", "Net", 115, "e"),
-                                          ("period", "Dates", 180, "w"), ("sage", "Sage", 95, "center"),
-                                          ("tags", "Tags", 130, "w"), ("check", "Check", 200, "w")):
-            self.tree.heading(col, text=title, command=lambda c=col: self.sort_by(c))
+                                          ("period", "Dates", 185, "w"), ("sage", "Sage", 80, "center"),
+                                          ("tags", "Tags", 130, "w"), ("check", "Check", 210, "w")):
+            self.tree.heading(col, text=title, anchor=anchor, command=lambda c=col: self.sort_by(c))
             self.tree.column(col, width=width, anchor=anchor, stretch=False)
-        self.tree.column("#0", width=380)
-        ys = ttk.Scrollbar(holder, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=ys.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        ys.pack(side="left", fill="y")
+        self.tree.column("#0", width=330, stretch=True)
+        self.tree.tag_configure("warn", foreground=theme.C["warning"])
         self.tree.bind("<Double-1>", lambda _e: self.open_viewer())
+        self.empty = empty_state(holder, "document", "Your Library is empty",
+                                 "Every statement you convert is kept here, by bank, account, year and month.")
+        ttk.Label(self, textvariable=self.status, style="Status.TLabel").pack(anchor="w", pady=(8, 0))
 
-        rows = [ttk.Frame(bottom), ttk.Frame(bottom)]
-        rows[0].pack(fill="x")
-        rows[1].pack(fill="x", pady=(6, 0))
-        for row, label, command, style in ((0, "Export for Sage...", self.export, "Accent.TButton"),
-                                           (0, "Sage ✓ / ✗", self.toggle_sage, None),
-                                           (0, "Open in Viewer", self.open_viewer, None),
-                                           (0, "Show in folder", self.show_folder, None),
-                                           (1, "Tags...", self.tags, None),
-                                           (1, "Rename account...", self.rename, None),
-                                           (1, "Remove", self.remove, None)):
-            ttk.Button(rows[row], text=label, command=command, **({"style": style} if style else {})).pack(
-                side="left", padx=(0, 8))
+        ttk.Button(bottom, text="Export for Sage...", command=self.export, style="Accent.TButton").pack(side="left")
+        ttk.Button(bottom, text="Open in Viewer", command=self.open_viewer).pack(side="left", padx=(8, 0))
+        ttk.Button(bottom, text="Imported in Sage ✓ / ✗", command=self.toggle_sage).pack(side="left", padx=(8, 0))
+        more = [("Show in folder", self.show_folder), ("Tags...", self.tags), ("Rename account...", self.rename),
+                None, ("Remove", self.remove)]
+        more_menu(bottom, more).pack(side="left", padx=(8, 0))
+        context_menu(self.tree, [("Open in Viewer", self.open_viewer), ("Export for Sage...", self.export),
+                                 ("Imported in Sage ✓ / ✗", self.toggle_sage), None] + more,
+                     before=select_row_under_mouse(self.tree))
         self.refresh()
 
     # ------------------------------------------------------------ tree
@@ -121,6 +120,29 @@ class LibraryTab(ttk.Frame):
                 add(iid, children)
         add("", data)
         self.status.set(self.lib.summary())
+        self._layout(bool(data) or bool(self.search.get()))
+
+    def _layout(self, has_data):
+        """Empty library -> friendly message; Tags / Check columns only when something is in them."""
+        if has_data and not bool(self.table_card.winfo_manager()):
+            self.empty.pack_forget()
+            self.table_card.pack(fill="both", expand=True)
+        elif not has_data and not bool(self.empty.winfo_manager()):
+            self.table_card.pack_forget()
+            self.empty.pack(fill="both", expand=True)
+        used = {"tags": False, "check": False}
+
+        def scan(parent):
+            for iid in self.tree.get_children(parent):
+                values = self.tree.item(iid, "values")
+                used["tags"] |= bool(values[4])
+                used["check"] |= bool(values[5])
+                if values[5]:
+                    self.tree.item(iid, tags=("warn",))
+                scan(iid)
+        scan("")
+        self.tree.configure(displaycolumns=[c for c in ("rows", "net", "period", "sage", "tags", "check")
+                                            if c not in used or used[c]])
 
     def _check(self, key, chosen, children, problems) -> str:
         """Warnings of an account: months missing between its first and last month, and PDFs of that

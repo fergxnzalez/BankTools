@@ -17,20 +17,22 @@ class AnonymizeTab(ttk.Frame):
                 "Check the copy before sending it. Words that are not sensitive can be added to "
                 "allowed_words.txt.")
 
-        row = ttk.Frame(self)
-        row.pack(fill="x")
-        zone = drop_zone(self, "Drop files to anonymize here (PDF, CSV, Excel)", self._run,
-                         (".pdf", ".csv", ".xls", ".xlsx"))
-        if zone:
-            zone.pack(fill="x", pady=(0, 10), before=row)
-        ttk.Button(row, text="Bank statements (PDF / CSV)...", command=self.run_statements,
-                   style="Accent.TButton").pack(side="left")
-        ttk.Button(row, text="Excel file...", command=self.run_excel).pack(side="left", padx=10)
-        self.open_button = ttk.Button(row, text="Open folder", state="disabled",
+        drop = "Drop files to anonymize here" if DND_OK else "Choose the files to anonymize"
+        zone = empty_state(self, "upload", drop, "Bank statements (PDF / CSV) or an Excel file. "
+                           "The original is not changed; a ..._ANONYMOUS copy is created next to it.",
+                           [("Bank statements...", self.run_statements, True), ("Excel file...", self.run_excel,
+                                                                              False)])
+        zone.pack(fill="both", expand=True)
+        enable_drop(zone, self._run, (".pdf", ".csv", ".xls", ".xlsx"))
+        for child in zone.winfo_children():
+            enable_drop(child, self._run, (".pdf", ".csv", ".xls", ".xlsx"))
+        bottom = ttk.Frame(self)
+        bottom.pack(fill="x", pady=(12, 0))
+        self.open_button = ttk.Button(bottom, text="Open folder", state="disabled",
                                       command=lambda: open_folder(self.last_output.parent))
-        self.open_button.pack(side="left")
-        ttk.Label(self, textvariable=self.status, wraplength=860, justify="left",
-                  style="Status.TLabel").pack(anchor="w", pady=12)
+        self.open_button.pack(side="right")
+        ttk.Label(bottom, textvariable=self.status, wraplength=600, justify="left",
+                  style="Status.TLabel").pack(side="left", fill="x", expand=True)
 
     def run_statements(self):
         self._run(filedialog.askopenfilenames(

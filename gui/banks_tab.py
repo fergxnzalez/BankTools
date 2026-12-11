@@ -17,7 +17,7 @@ class BanksTab(ttk.Frame):
             self.notebook.select(self)
 
     def __init__(self, parent, notebook=None, viewer=None):
-        super().__init__(parent, padding=14)
+        super().__init__(parent, padding=(0, 4, 0, 0))
         import bank_registry
         import claude_reader
         self.cr, self.reg, self.notebook, self.viewer = claude_reader, bank_registry, notebook, viewer
@@ -38,27 +38,26 @@ class BanksTab(ttk.Frame):
                 "puts it back.\n\nUnknown bank: when a PDF is not recognised in 'Bank statements → CSV', "
                 "BankTools offers to create its reader the same way.")
 
-        self.tree = ttk.Treeview(self, columns=("tick", "info"), height=12)
-        self.tree.heading("#0", text="Bank / account")
+        self.log_box, self.log_text = scrolled_text(self, 6)
+        self.tree_card = card(self, padding=(8, 4, 4, 8), fill="both", expand=True)
+        self.tree, frame = table(self.tree_card, ("tick", "info"), height=12)
+        frame.pack(fill="both", expand=True)
+        self.tree.heading("#0", text="Bank / account", anchor="w")
         self.tree.heading("tick", text="OK")
-        self.tree.heading("info", text="")
+        self.tree.heading("info", text="", anchor="w")
         self.tree.column("#0", width=330)
         self.tree.column("tick", width=50, anchor="center", stretch=False)
         self.tree.column("info", width=360)
-        self.tree.pack(fill="both", expand=True)
         self.tree.bind("<ButtonRelease-1>", self._click)
         self.tree.bind("<Double-1>", lambda _e: self.open_viewer())
 
-        for label, command, style in (("Fix with Claude...", self.fix, "Accent.TButton"),
-                                      ("Restore previous", self.restore, None),
-                                      ("Open in Viewer", self.open_viewer, None),
-                                      ("Refresh", self.refresh, None)):
-            b = ttk.Button(bottom, text=label, command=command, **({"style": style} if style else {}))
-            b.pack(side="left", padx=(0, 8))
-            if style:
-                self.button = b
-        log_box, self.log_text = scrolled_text(self, 6)
-        log_box.pack(fill="x", pady=(8, 0))
+        self.button = ttk.Button(bottom, text="Fix with Claude...", command=self.fix, style="Accent.TButton")
+        self.button.pack(side="left")
+        ttk.Button(bottom, text="Open in Viewer", command=self.open_viewer).pack(side="left", padx=(8, 0))
+        more = [("Restore previous version", self.restore), ("Refresh", self.refresh)]
+        more_menu(bottom, more).pack(side="left", padx=(8, 0))
+        context_menu(self.tree, [("Fix with Claude...", self.fix), ("Open in Viewer", self.open_viewer), None] + more,
+                     before=select_row_under_mouse(self.tree))
         self.refresh()
 
     # ------------------------------------------------------------ list
@@ -145,6 +144,8 @@ class BanksTab(ttk.Frame):
 
     # ------------------------------------------------------------ Claude
     def log(self, line):
+        if not self.log_box.winfo_manager():        # the log appears when there is something to show
+            self.log_box.pack(fill="x", side="bottom", pady=(12, 0), before=self.tree_card)
         self.log_text.configure(state="normal")
         self.log_text.insert("end", line + "\n")
         self.log_text.see("end")
@@ -256,8 +257,7 @@ class BanksTab(ttk.Frame):
         view.configure(state="normal", wrap="none")
         view.insert("1.0", text)
         view.tag_configure("issue", background="#FFE58F", foreground="#5A3E00")
-        side = ttk.LabelFrame(body, text="Not anonymized", padding=8)
-        side.pack(side="left", fill="y", padx=(10, 0))
+        side = card(body, "Not anonymized", padding=12, side="left", fill="y", padx=(10, 0))
         items = tk.Listbox(side, width=30, height=18, selectmode="extended")
         theme.style_text(items)
         items.pack(fill="y", expand=True)
@@ -308,7 +308,7 @@ class BanksTab(ttk.Frame):
         ttk.Button(side, text="Not sensitive (send as is)", command=do_approve).pack(fill="x", pady=2)
         ttk.Button(side, text="Mask all", command=lambda: do_mask([c["item"] for c in current])).pack(fill="x", pady=2)
         ttk.Button(side, text="Check again", command=refresh).pack(fill="x", pady=2)
-        ttk.Checkbutton(side, text="Remember 'not sensitive' words\nfor next time",
+        ttk.Checkbutton(side, style="Card.TCheckbutton", text="Remember 'not sensitive' words\nfor next time",
                         variable=remember).pack(anchor="w", pady=(10, 0))
 
         def send():

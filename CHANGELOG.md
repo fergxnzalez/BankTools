@@ -1,5 +1,14 @@
 # BankTools – changes
 
+## 2.2.0
+- New look: sidebar on the left (with a red number when there are Problems), rounded buttons, fields and
+  cards, cleaner tables and drawn icons that look the same on Mac and Windows.
+- No more big empty boxes: "Drop your bank statements here" until files are added, "No problems" when
+  everything converted, the Library and the Viewer show a message or the latest CSV.
+- Fewer buttons: the main actions stay visible, the rest are in "More" and in the right-click menu.
+- Convert: the log is hidden until a conversion runs ("Show details").
+- Viewer: Amount column before Description, so it is always visible.
+
 ## 2.1.3
 - HSBC credit cards: 2018 statements (HSBC Visa Platinum) are read. Their statement balance next to the
   date cannot be read (font without text), so the year comes from the date alone and the balance from

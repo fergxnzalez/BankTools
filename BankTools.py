@@ -28,19 +28,17 @@ from gui.viewer_tab import ViewerTab  # noqa: E402
 def build_window(root, background=True):
     """All the tabs. background=False: nothing runs in the background (self test)."""
     root.title(APP_NAME)
-    width = min(1100, root.winfo_screenwidth() - 60)
-    height = min(860, root.winfo_screenheight() - 120)    # never taller than the screen
+    width = min(1180, root.winfo_screenwidth() - 60)
+    height = min(820, root.winfo_screenheight() - 120)    # never taller than the screen
     root.geometry(f"{width}x{height}+30+30")
-    root.minsize(min(760, width), min(560, height))
+    root.minsize(min(900, width), min(600, height))
     theme.apply(root)
     theme.set_window_icon(root)
-    bar, line, _ = theme.header(root, APP_NAME, "Bank statements · Library · Average balances")
-    bar.pack(fill="x", side="top")
-    line.pack(fill="x", side="top")
-    update_bar = UpdateBar(root, root, check=background)
+    content = ttk.Frame(root)
+    update_bar = UpdateBar(content, root, check=background)
     update_bar.pack(fill="x", side="bottom")
-    notebook = ttk.Notebook(root)
-    notebook.pack(fill="both", expand=True, padx=10, pady=(6, 8))
+    notebook = ttk.Notebook(content, style="Hidden.TNotebook")
+    notebook.pack(fill="both", expand=True, padx=14, pady=(14, 4))
 
     convert = StatementsTab(notebook)
     viewer = ViewerTab(notebook, convert._output_dir)
@@ -50,7 +48,7 @@ def build_window(root, background=True):
     # Banks: problems first (what needs attention), then the readers
     banks_page = ttk.Frame(notebook)
     inner = ttk.Notebook(banks_page)
-    inner.pack(fill="both", expand=True)
+    inner.pack(fill="both", expand=True, padx=14, pady=(14, 0))
     banks = BanksTab(inner, inner, viewer)
     banks.outer = (notebook, banks_page)
 
@@ -72,6 +70,14 @@ def build_window(root, background=True):
     notebook.add(balances, text="Average balances")
     notebook.add(banks_page, text="Banks")
     notebook.add(settings, text="Settings")
+    import updater
+    from gui.sidebar import Sidebar
+    sidebar = Sidebar(root, notebook, [(convert, "convert", "Convert"), (library_tab, "library", "Library"),
+                                       (viewer, "viewer", "Viewer"), (balances, "balances", "Average balances"),
+                                       (banks_page, "banks", "Banks"), (settings, "settings", "Settings")],
+                      version=updater.current_version())
+    sidebar.pack(side="left", fill="y")
+    content.pack(side="left", fill="both", expand=True)
     problems.refresh()           # shows the number of problems in the tab titles
     build_menu(root, notebook, {"convert": convert, "library": library_tab, "viewer": viewer, "balances": balances,
                                 "banks": banks_page, "settings": settings, "problems": problems}, update_bar)

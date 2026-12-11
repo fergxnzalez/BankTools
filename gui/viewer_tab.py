@@ -26,51 +26,58 @@ class ViewerTab(ttk.Frame):
         panes = ttk.Panedwindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True)
 
-        left = ttk.Frame(panes, padding=(0, 0, 6, 0))
-        self.list = tk.Listbox(left, width=28, exportselection=False)
+        left = ttk.Frame(panes, padding=(0, 0, 4, 0))
+        files = card(left, "CSV files", padding=(12, 12, 8, 8), fill="both", expand=True)
+        self.list = tk.Listbox(files, width=24, exportselection=False)
         theme.style_text(self.list)
+        ttk.Button(files, text="Open CSV...", command=self.open_csv, style="Small.TButton").pack(
+            side="bottom", fill="x", pady=(8, 0))
         self.list.pack(fill="both", expand=True)
         self.list.bind("<<ListboxSelect>>", lambda _e: self._pick())
-        for label, command in (("Refresh", self.refresh), ("Open CSV...", self.open_csv),
-                               ("Open PDF...", self.open_pdf)):
-            ttk.Button(left, text=label, command=command).pack(fill="x", pady=(4, 0))
+        context_menu(self.list, [("Refresh", self.refresh), ("Open CSV...", self.open_csv),
+                                 ("Open PDF...", self.open_pdf)])
         panes.add(left, weight=1)
 
-        middle = ttk.Frame(panes, padding=(0, 0, 6, 0))
-        self.table = ttk.Treeview(middle, columns=("n", "date", "desc", "amount"), show="headings")
+        middle = ttk.Frame(panes, padding=(4, 0, 4, 0))
+        rows = card(middle, padding=(8, 4, 4, 8), fill="both", expand=True)
+        self.table, frame = table(rows, ("n", "date", "amount", "desc"), show="headings")
         for col, title, width, anchor in (("n", "#", 40, "e"), ("date", "Date", 90, "w"),
-                                          ("desc", "Description", 300, "w"), ("amount", "Amount", 110, "e")):
-            self.table.heading(col, text=title)
+                                          ("amount", "Amount", 105, "e"), ("desc", "Description", 260, "w")):
+            self.table.heading(col, text=title, anchor=anchor)
             self.table.column(col, width=width, anchor=anchor, stretch=(col == "desc"))
         self.table.tag_configure("neg", foreground="#B42318")
-        bar = ttk.Scrollbar(middle, orient="vertical", command=self.table.yview)
-        self.table.configure(yscrollcommand=bar.set)
-        ttk.Label(middle, textvariable=self.info, style="Status.TLabel").pack(side="bottom", anchor="w")
-        self.table.pack(side="left", fill="both", expand=True)
-        bar.pack(side="left", fill="y")
+        ttk.Label(rows, textvariable=self.info, style="Card.Status.TLabel").pack(side="bottom", anchor="w",
+                                                                                 pady=(6, 0), padx=4)
+        frame.pack(fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", lambda _e: self._row_selected())
         panes.add(middle, weight=3)
 
-        right = ttk.Frame(panes)
-        nav = ttk.Frame(right)
-        nav.pack(fill="x")
-        for label, command in (("◀", lambda: self.go(-1)), ("▶", lambda: self.go(1)),
-                               ("−", lambda: self.zoom_by(-20)), ("+", lambda: self.zoom_by(20))):
-            ttk.Button(nav, text=label, width=3, command=command).pack(side="left", padx=(0, 4))
-        ttk.Label(nav, textvariable=self.page_text, style="Status.TLabel").pack(side="left", padx=6)
-        holder = ttk.Frame(right)
-        holder.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(holder, background="#FFFFFF", highlightthickness=0)
+        right = ttk.Frame(panes, padding=(4, 0, 0, 0))
+        pdf_card = card(right, padding=(10, 10, 6, 6), fill="both", expand=True)
+        nav = row(pdf_card, pady=(0, 8))
+        for label, command in (("\u2039", lambda: self.go(-1)), ("\u203A", lambda: self.go(1)),
+                               ("\u2212", lambda: self.zoom_by(-20)), ("+", lambda: self.zoom_by(20))):
+            ttk.Button(nav, text=label, command=command, style="Icon.TButton").pack(side="left", padx=(0, 4))
+        ttk.Label(nav, textvariable=self.page_text, style="Card.Status.TLabel").pack(side="left", padx=6)
+        holder = row(pdf_card, fill="both", expand=True)
+        self.canvas = tk.Canvas(holder, background="#F7F8FA", highlightthickness=0)
         ys = ttk.Scrollbar(holder, orient="vertical", command=self.canvas.yview)
         xs = ttk.Scrollbar(holder, orient="horizontal", command=self.canvas.xview)
         self.canvas.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
         xs.pack(side="bottom", fill="x")
         self.canvas.pack(side="left", fill="both", expand=True)
         ys.pack(side="left", fill="y")
-        panes.add(right, weight=3)
+        self.canvas.bind("<Configure>", lambda _e: self._placeholder())
+        panes.add(right, weight=2)
+        self.bind("<Map>", lambda _e: self._first_view())
         self.refresh()
 
     # ------------------------------------------------------------ lists
+    def _first_view(self):
+        """When the Viewer is opened and nothing is shown yet: the most recent CSV (no empty table)."""
+        if self.csv_files and not self.table.get_children() and not self.list.curselection():
+            self.show(self.csv_files[0])
+
     def refresh(self):
         folder = Path(self.output_dir())
         files = sorted(folder.glob("*.csv"), key=lambda p: p.stat().st_mtime, reverse=True) if folder.exists() else []
@@ -137,7 +144,7 @@ class ViewerTab(ttk.Frame):
                 money_in, money_out = (money_in + amount, money_out) if amount > 0 else (money_in, money_out + amount)
             except Exception:
                 amount = None
-            self.table.insert("", "end", iid=str(n), values=(n, row[0], row[1], row[2]),
+            self.table.insert("", "end", iid=str(n), values=(n, row[0], row[2], row[1]),
                               tags=("neg",) if amount is not None and amount < 0 else ())
         self.info.set(f"{path.name}   ·   {len(rows)} rows   ·   in {money_in:,.2f}   ·   out {money_out:,.2f}"
                       f"   ·   net {total:,.2f}")
@@ -156,6 +163,20 @@ class ViewerTab(ttk.Frame):
                 self.render()
 
     # ------------------------------------------------------------ PDF
+    def _placeholder(self):
+        """Message in the PDF area while no PDF is shown (instead of an empty white box)."""
+        if self.pdf:
+            return
+        self.canvas.delete("all")
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        image = theme.icon("big_document")
+        if image is not None:
+            self.canvas.create_image(w // 2, h // 2 - 30, image=image)
+        self.canvas.create_text(w // 2, h // 2 + 16, text="Pick a CSV on the left", fill=theme.C["text"],
+                                font=theme.FONTS["section"])
+        self.canvas.create_text(w // 2, h // 2 + 40, text="Its PDF opens here, at the page of each row.",
+                                fill=theme.C["muted"], font=theme.FONTS["small"])
+
     def load_pdf(self, path: Path, keep_pages=False):
         if not keep_pages:
             self.pages = []

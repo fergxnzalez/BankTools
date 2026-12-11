@@ -16,7 +16,7 @@ class ProblemsTab(ttk.Frame):
             self.notebook.select(self)
 
     def __init__(self, parent, notebook=None, banks=None, output_dir=lambda: DEFAULT_OUTPUT, on_change=None):
-        super().__init__(parent, padding=14)
+        super().__init__(parent, padding=(0, 4, 0, 0))
         import bank_registry
         self.reg, self.notebook, self.banks, self.output_dir = bank_registry, notebook, banks, output_dir
         self.on_change = on_change or (lambda: None)
@@ -35,37 +35,36 @@ class ProblemsTab(ttk.Frame):
                 "After a new or fixed reader, 'Convert all again' re-converts every PDF of this list: the ones "
                 "that work now leave the list.\n\nIf Claude cannot make a reader (even with Opus), send the "
                 "anonymized copy of the PDF (Anonymize tab) to the developer.")
-        holder = ttk.Panedwindow(self, orient="vertical")
-        holder.pack(fill="both", expand=True)
-        top = ttk.Frame(holder)
-        self.tree = ttk.Treeview(top, columns=("bank", "reason", "accounts", "date"), show="tree headings",
-                                 selectmode="extended", height=10)
-        self.tree.heading("#0", text="PDF")
-        for col, title, width in (("bank", "Bank", 170), ("reason", "Reason", 190), ("accounts", "Account", 150),
+        self.footer_bar = bottom
+        self.area = ttk.Frame(self)
+        self.area.pack(fill="both", expand=True)
+        self.list_card = card(self.area, padding=(8, 4, 4, 8), fill="both", expand=True)
+        self.tree, frame = table(self.list_card, ("bank", "reason", "accounts", "date"), selectmode="extended",
+                                 height=10)
+        frame.pack(fill="both", expand=True)
+        self.tree.heading("#0", text="PDF", anchor="w")
+        for col, title, width in (("bank", "Bank", 160), ("reason", "Reason", 200), ("accounts", "Account", 140),
                                   ("date", "Date", 120)):
-            self.tree.heading(col, text=title)
+            self.tree.heading(col, text=title, anchor="w")
             self.tree.column(col, width=width, stretch=False)
-        self.tree.column("#0", width=280)
-        bar = ttk.Scrollbar(top, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=bar.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        bar.pack(side="left", fill="y")
+        self.tree.column("#0", width=280, stretch=True)
+        self.tree.tag_configure("reason", foreground=theme.C["danger"])
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self.show_details())
-        holder.add(top, weight=3)
-        box, self.details = scrolled_text(holder, 8)
-        holder.add(box, weight=2)
-        rows = [ttk.Frame(bottom), ttk.Frame(bottom)]
-        rows[0].pack(fill="x")
-        rows[1].pack(fill="x", pady=(6, 0))
-        for row, label, command, style in ((0, "Create / fix reader with Claude...", self.claude, "Accent.TButton"),
-                                           (0, "Convert again", self.retry_selected, None),
-                                           (0, "Convert all again", self.retry_all, None),
-                                           (1, "Open PDF", self.open_pdf, None),
-                                           (1, "Open errors file", self.open_errors, None),
-                                           (1, "Remove from list", self.remove, None)):
-            ttk.Button(rows[row], text=label, command=command, **({"style": style} if style else {})).pack(
-                side="left", padx=(0, 8))
-        ttk.Label(rows[1], textvariable=self.status, style="Status.TLabel").pack(side="left", padx=8)
+        self.tree.bind("<Double-1>", lambda _e: self.claude())
+        self.details_box, self.details = scrolled_text(self.area, 6)
+        self.empty = empty_state(self.area, "ok", "No problems",
+                                 "Every statement converted correctly. PDFs that cannot be converted appear here, "
+                                 "with the reason, until they convert.", style="Success")
+
+        ttk.Button(bottom, text="Fix with Claude...", command=self.claude, style="Accent.TButton").pack(side="left")
+        ttk.Button(bottom, text="Convert again", command=self.retry_selected).pack(side="left", padx=(8, 0))
+        ttk.Button(bottom, text="Convert all again", command=self.retry_all).pack(side="left", padx=(8, 0))
+        more = [("Open PDF", self.open_pdf), ("Open errors file", self.open_errors), None,
+                ("Remove from list", self.remove)]
+        more_menu(bottom, more).pack(side="left", padx=(8, 0))
+        ttk.Label(bottom, textvariable=self.status, style="Status.TLabel").pack(side="left", padx=12)
+        context_menu(self.tree, [("Fix with Claude...", self.claude), ("Convert again", self.retry_selected),
+                                 None] + more, before=select_row_under_mouse(self.tree))
         self.refresh()
 
     def refresh(self):
@@ -78,6 +77,15 @@ class ProblemsTab(ttk.Frame):
                                            p["date"]))
             self.items[iid] = p
         self.status.set(f"{len(problems)} PDF(s) with problems" if problems else "No problems.")
+        if problems and not bool(self.list_card.winfo_manager()):
+            self.empty.pack_forget()
+            self.list_card.pack(fill="both", expand=True)
+            self.footer_bar.pack(side="bottom", fill="x", pady=(12, 0), before=self.area)
+        elif not problems and not bool(self.empty.winfo_manager()):
+            self.list_card.pack_forget()
+            self.details_box.pack_forget()
+            self.footer_bar.pack_forget()
+            self.empty.pack(fill="both", expand=True)
         if self.notebook is not None:
             try:
                 self.notebook.tab(self, text=f"Problems ({len(problems)})" if problems else "Problems")
@@ -94,6 +102,10 @@ class ProblemsTab(ttk.Frame):
 
     def show_details(self):
         chosen = [self.items[i] for i in self.tree.selection() if i in self.items]
+        if chosen and not bool(self.details_box.winfo_manager()):
+            self.details_box.pack(fill="x", pady=(12, 0))
+        elif not chosen and bool(self.details_box.winfo_manager()):
+            self.details_box.pack_forget()
         self.details.configure(state="normal")
         self.details.delete("1.0", "end")
         if chosen:

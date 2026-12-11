@@ -1,6 +1,7 @@
 BANKTOOLS
 =========
-One window, six tabs. Everything runs on this computer (no Internet needed once installed):
+One window with six pages, chosen in the dark sidebar on the left. Everything runs on this computer
+(no Internet needed once installed):
   Convert            bank PDFs (or the bank's CSV) into the CSV for the accounting program
                      (one CSV per account for Sage); every statement is also kept in the Library
   Library            every statement and CSV by bank > account > year > month; tags, "imported in
@@ -13,11 +14,12 @@ One window, six tabs. Everything runs on this computer (no Internet needed once 
   Settings           Claude API key, updates, Library folder
 Menu bar (on a Mac at the top of the screen):
   File    add statements (Ctrl/Cmd+O), open a CSV in the Viewer, open the output / Library folder
-  View    go to a tab (Ctrl/Cmd+1 ... 6), Problems
+  View    go to a page (Ctrl/Cmd+1 ... 6), Problems
   Tools   Anonymize a file... (safe copy to send a new layout to the developer), convert the
           Problems again, check for updates, install update from ZIP
   Help    this guide, what's new, about
-Each tab has a "?" button with the details.
+Each page has a "Help" link (top right) with the details. Secondary actions are in the "More" button
+and in the right-click menu of each list. A red number next to "Banks" = PDFs in Problems.
 
 INSTALLATION ON WINDOWS (Windows 10/11, 64-bit)
 1. Extract the whole ZIP into a permanent folder (for example C:\BankTools).

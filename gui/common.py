@@ -88,16 +88,20 @@ def enable_drop(widget, callback, extensions=()) -> bool:
 
 
 def drop_zone(parent, text, callback, extensions=(), height=2):
-    """A dashed 'drop files here' area (only if drag and drop works). Returns the widget or None."""
+    """A light-blue 'drop files here' area (only if drag and drop works). Returns the widget or None."""
     if not DND_OK:
         return None
-    zone = tk.Label(parent, text=f"\u2193  {text}", height=height, background=theme.C["primary_soft"],
-                    foreground=theme.C["primary"], font=theme.FONTS["bold"], relief="groove", borderwidth=2,
-                    cursor="hand2")
+    zone = ttk.Frame(parent, style="Soft.TFrame", padding=(16, 12), cursor="hand2")
+    label = ttk.Label(zone, text=f"\u2193  {text}", style="Soft.TLabel", font=theme.FONTS["bold"],
+                      foreground=theme.C["primary"], anchor="center")
+    label.pack(fill="x")
     if not enable_drop(zone, callback, extensions):
         zone.destroy()
         return None
+    enable_drop(label, callback, extensions)
     return zone
+
+
 DEFAULT_OUTPUT = HERE / "output"
 MODE_FILE = HERE / "output_mode.txt"      # "account" (default) or "statement"
 
@@ -183,10 +187,9 @@ def unlock_pdfs(parent, paths):
 
 
 def footer(tab):
-    """Bar fixed at the bottom of a tab for its main buttons: always visible, whatever the window size."""
+    """Bar fixed at the bottom of a page for its main buttons: always visible, whatever the window size."""
     bar = ttk.Frame(tab)
-    bar.pack(side="bottom", fill="x", pady=(8, 0))
-    tk.Frame(tab, height=1, background=theme.C["border"]).pack(side="bottom", fill="x", pady=(6, 0))
+    bar.pack(side="bottom", fill="x", pady=(12, 0))
     return bar
 
 
@@ -228,20 +231,127 @@ def scrollable(tab):
 
 
 def heading(parent, title, subtitle="", help_text=""):
-    """Tab title, one short line under it and a "?" button with the details."""
+    """Page title, one short line under it and a "Help" link on the right with the details."""
     row = ttk.Frame(parent)
-    row.pack(fill="x")
-    ttk.Label(row, text=title, style="Title.TLabel").pack(side="left")
-    if help_text:
-        ttk.Button(row, text="?", width=3,
-                   command=lambda: messagebox.showinfo(title, help_text)).pack(side="left", padx=10)
+    row.pack(fill="x", pady=(0, 14))
+    texts = ttk.Frame(row)
+    texts.pack(side="left", fill="x", expand=True)
+    ttk.Label(texts, text=title, style="Title.TLabel").pack(anchor="w")
     if subtitle:
-        ttk.Label(parent, text=subtitle, style="Muted.TLabel").pack(anchor="w", pady=(2, 10))
+        ttk.Label(texts, text=subtitle, style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
+    if help_text:
+        ttk.Button(row, text="\u24D8  Help", style="Ghost.TButton",
+                   command=lambda: messagebox.showinfo(title, help_text)).pack(side="right", anchor="n")
     return row
 
 
+def card(parent, title="", subtitle="", padding=None, **pack):
+    """White rounded panel. Returns the frame to put things in (widgets inside use the Card.* styles).
+    'pack' options are used to place it (default: fill x)."""
+    box = ttk.Frame(parent, style="Card.TFrame", padding=16 if padding is None else padding)
+    box.pack(**(pack or {"fill": "x"}))
+    if title:
+        head = ttk.Frame(box, style="Plain.Card.TFrame")
+        head.pack(fill="x", pady=(0, 10))
+        ttk.Label(head, text=title, style="Card.Section.TLabel").pack(side="left")
+        if subtitle:
+            ttk.Label(head, text=subtitle, style="Card.Muted.TLabel").pack(side="left", padx=(10, 0))
+        box.head = head
+    return box
+
+
+def row(parent, on_card=True, **pack):
+    """Horizontal row inside a card (or on the page)."""
+    frame = ttk.Frame(parent, style="Plain.Card.TFrame" if on_card else "TFrame")
+    pack.setdefault("fill", "x")
+    frame.pack(**pack)
+    return frame
+
+
+def empty_state(parent, icon, title, text="", buttons=(), style="Soft"):
+    """Big friendly message where a list would be empty (instead of an empty white box).
+    buttons: [(label, command, accent?)]. style: "Soft" (blue) or "Success" (green)."""
+    box = ttk.Frame(parent, style=f"{style}.TFrame")
+    inner = ttk.Frame(box, style=f"{style}Plain.TFrame", padding=0)
+    inner.place(relx=0.5, rely=0.5, anchor="center")
+    prefix = "Soft" if style == "Soft" else "SuccessBox"
+    image = theme.icon(f"big_{icon}")
+    if image is not None:
+        ttk.Label(inner, image=image, style=f"{'Soft' if style == 'Soft' else 'SuccessBox'}Muted.TLabel").pack()
+    ttk.Label(inner, text=title, style="SoftTitle.TLabel" if style == "Soft" else "SuccessBox.TLabel").pack(
+        pady=(4, 2))
+    if text:
+        ttk.Label(inner, text=text, style=f"{prefix}Muted.TLabel" if style != "Soft" else "SoftMuted.TLabel",
+                  justify="center", wraplength=460).pack()
+    if buttons:
+        line = ttk.Frame(inner, style=f"{style}Plain.TFrame", padding=0)
+        line.pack(pady=(14, 0))
+        for label, command, accent in buttons:
+            ttk.Button(line, text=label, command=command,
+                       **({"style": "Accent.TButton"} if accent else {})).pack(side="left", padx=4)
+    box.configure(height=220)
+    return box
+
+
+def more_menu(parent, items, text="More  \u25BE"):
+    """'More ▾' button with secondary actions: items = [(label, command)] (None = separator)."""
+    button = ttk.Menubutton(parent, text=text, direction="below")
+    menu = tk.Menu(button, tearoff=False)
+    _fill_menu(menu, items)
+    button["menu"] = menu
+    return button
+
+
+def _fill_menu(menu, items):
+    for item in items:
+        if item is None:
+            menu.add_separator()
+        else:
+            menu.add_command(label=item[0], command=item[1])
+
+
+def context_menu(widget, items, before=None):
+    """Right-click menu (also Ctrl+click on a Mac). before(event): e.g. select the row under the mouse."""
+    menu = tk.Menu(widget, tearoff=False)
+    _fill_menu(menu, items)
+
+    def popup(event):
+        if before is not None:
+            before(event)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+    for seq in ("<Button-3>", "<Button-2>" if sys.platform == "darwin" else None,
+                "<Control-Button-1>" if sys.platform == "darwin" else None):
+        if seq:
+            widget.bind(seq, popup)
+    return menu
+
+
+def select_row_under_mouse(tree):
+    """For context menus on a Treeview: the row under the mouse becomes the selection (if not already)."""
+    def before(event):
+        iid = tree.identify_row(event.y)
+        if iid and iid not in tree.selection():
+            tree.selection_set(iid)
+    return before
+
+
+def table(parent, columns=(), show="tree headings", height=10, **kw):
+    """Treeview with a thin scrollbar, inside the given frame. Returns (tree, frame)."""
+    frame = ttk.Frame(parent, style="Plain.Card.TFrame")
+    tree = ttk.Treeview(frame, columns=columns, show=show, height=height, **kw)
+    bar = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=bar.set)
+    tree.pack(side="left", fill="both", expand=True)
+    bar.pack(side="left", fill="y")
+    return tree, frame
+
+
 def scrolled_text(parent, height):
-    box = ttk.Frame(parent)
+    """Read-only text box (logs, details) on a white card."""
+    box = ttk.Frame(parent, style="Card.TFrame", padding=10)
     text = tk.Text(box, height=height, wrap="word", state="disabled")
     theme.style_text(text)
     bar = ttk.Scrollbar(box, orient="vertical", command=text.yview)
@@ -249,4 +359,3 @@ def scrolled_text(parent, height):
     text.pack(side="left", fill="both", expand=True)
     bar.pack(side="right", fill="y")
     return box, text
-

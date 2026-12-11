@@ -26,28 +26,30 @@ class SettingsTab(ttk.Frame):
                 "Library folder: where the statements and CSV files are archived (it can be moved, e.g. to "
                 "Documents or a shared drive).")
 
-        box = ttk.LabelFrame(body, text="Claude API key", padding=8)
-        box.pack(fill="x")
-        ttk.Entry(box, textvariable=self.key, show="*").pack(side="left", fill="x", expand=True)
-        ttk.Button(box, text="Save key", command=self.save_key).pack(side="left", padx=6)
-        ttk.Button(box, text="Test key", command=self.test_key).pack(side="left", padx=(0, 6))
-        ttk.Label(box, textvariable=self.key_status).pack(side="left")
+        box = card(body, "Claude API key", "only used to create or fix bank readers")
+        line = row(box)
+        ttk.Entry(line, textvariable=self.key, show="*").pack(side="left", fill="x", expand=True)
+        ttk.Button(line, text="Save key", command=self.save_key, style="Accent.TButton").pack(side="left", padx=8)
+        ttk.Button(line, text="Test key", command=self.test_key).pack(side="left")
+        ttk.Label(box, textvariable=self.key_status, style="Card.Muted.TLabel").pack(anchor="w", pady=(8, 0))
         self._show_key_status()
 
-        box = ttk.LabelFrame(body, text="Updates", padding=8)
-        box.pack(fill="x", pady=(10, 0))
-        ttk.Label(box, text=f"Installed: {APP_NAME} {updater.current_version()}").pack(side="left")
-        ttk.Button(box, text="Check for updates", command=self.check).pack(side="left", padx=10)
-        ttk.Button(box, text="Install update from ZIP...", command=lambda: install_zip(self.root_window)).pack(
+        box = card(body, "Updates", fill="x", pady=(12, 0))
+        line = row(box)
+        ttk.Label(line, text=f"{APP_NAME} {updater.current_version()} installed", style="Card.Bold.TLabel").pack(
             side="left")
-        ttk.Button(box, text="Releases page", command=lambda: open_folder(updater.RELEASES_PAGE)).pack(
-            side="left", padx=10)
+        ttk.Button(line, text="Check for updates", command=self.check, style="Accent.TButton").pack(side="right")
+        line = row(box, pady=(10, 0))
+        ttk.Button(line, text="Install update from ZIP...", command=lambda: install_zip(self.root_window),
+                   style="Small.TButton").pack(side="left")
+        ttk.Button(line, text="Releases page", command=lambda: open_folder(updater.RELEASES_PAGE),
+                   style="Small.TButton").pack(side="left", padx=8)
 
-        box = ttk.LabelFrame(body, text="Library folder", padding=8)
-        box.pack(fill="x", pady=(10, 0))
-        ttk.Label(box, textvariable=self.lib_path).pack(side="left", fill="x", expand=True)
-        ttk.Button(box, text="Open", command=lambda: open_folder(self.lib.root())).pack(side="left", padx=6)
-        ttk.Button(box, text="Move...", command=self.move_library).pack(side="left")
+        box = card(body, "Library folder", "where statements and CSV files are archived", fill="x", pady=(12, 0))
+        line = row(box)
+        ttk.Label(line, textvariable=self.lib_path, style="Card.TLabel").pack(side="left", fill="x", expand=True)
+        ttk.Button(line, text="Open", command=lambda: open_folder(self.lib.root())).pack(side="left", padx=8)
+        ttk.Button(line, text="Move...", command=self.move_library).pack(side="left")
         self.lib_path.set(str(self.lib.root()))
 
     # ------------------------------------------------------------ key
