@@ -1,5 +1,11 @@
 # BankTools – changes
 
+## 2.1.3
+- HSBC credit cards: 2018 statements (HSBC Visa Platinum) are read. Their statement balance next to the
+  date cannot be read (font without text), so the year comes from the date alone and the balance from
+  the STATEMENT BALANCE line. Card type without the word "CARD" is recognised, and a line under a
+  transaction such as "CASH ADVANCE FEE" goes into its description.
+
 ## 2.1.2
 - Files starting with "._" (metadata the Mac creates next to each file on shared disks and folders)
   are ignored: they are no longer added, converted or listed in Problems.

@@ -43,7 +43,10 @@ RE_FECHA_SALDO = re.compile(r"^\s*(?P<d>\d{1,2})\s+(?P<m>[A-Z]{3})\s+(?P<y>\d{4}
                             r"(?P<imp>" + _IMP + r")(?P<cr>\s?CR)?(?:\s|$)")
 RE_ANTERIOR = re.compile(r"PREVIOUS\s+BALANCE\s+(?P<imp>" + _IMP + r")(?P<cr>\s?CR)?\s*$", re.I)
 RE_FINAL = re.compile(r"^\s*STATEMENT\s+BALANCE\s+(?P<imp>" + _IMP + r")(?P<cr>\s?CR)?\s*$", re.I)
-RE_TARJETA = re.compile(r"^\s*(\d{4}) (\d{4}) (\d{4}) (\d{4})\s+(?P<tipo>[A-Z][A-Z ]*CARD)\s*$")
+RE_TARJETA = re.compile(r"^\s*(\d{4}) (\d{4}) (\d{4}) (\d{4})\s+(?P<tipo>[A-Z][A-Z ]*[A-Z])\s*$")
+RE_TIPO = re.compile(r"CARD|VISA|MASTER|PLATINUM|AMEX|UNIONPAY", re.I)     # no un nombre de titular
+RE_FECHA = re.compile(r"^\s*.*?\b(?P<d>\d{1,2})\s+(?P<m>[A-Z]{3})\s+(?P<y>\d{4})\b")
+RE_SUBLINEA = re.compile(r"^\s{12,}(?P<t>[A-Z][A-Z .&/'-]{2,})\s*$")   # "CASH ADVANCE FEE" bajo una operación
 RE_TARJETA_SOLA = re.compile(r"Account number\b.*\n\s*.*?(\d{4}) (\d{4}) (\d{4}) (\d{4})\s*$", re.I | re.M)
 
 
@@ -68,16 +71,20 @@ def leer(lineas: list[str], ruta_pdf=None):
     final_resumen = None
 
     for n, linea in enumerate(lineas):
-        if anio is None and re.search(r"Statement\s+date\s+Statement\s+balance", linea, re.I):
+        if anio is None and re.search(r"Statement\s+date", linea, re.I):
+            # la fecha va en la línea siguiente; el saldo a veces al lado y a veces no se puede leer
+            # (extractos de 2018: fuente sin texto, sale como '!"#/*,&&'): entonces vale STATEMENT BALANCE
             for sig in lineas[n + 1:n + 3]:
-                m = RE_FECHA_SALDO.match(sig)
+                m = RE_FECHA.match(sig)
                 if m and m.group("m") in MESES:
                     anio, mes_ext = int(m.group("y")), MESES[m.group("m")]
-                    ext.saldo_final = _saldo(m.group("imp"), m.group("cr"))
+                    ms = RE_FECHA_SALDO.match(sig)
+                    if ms and ext.saldo_final is None:
+                        ext.saldo_final = _saldo(ms.group("imp"), ms.group("cr"))
                     break
         m = RE_TARJETA.match(linea)
-        if m and not tarjeta:
-            tarjeta, tipo = m.group(4), m.group("tipo").title()
+        if m and not tarjeta and RE_TIPO.search(m.group("tipo")):
+            tarjeta, tipo = m.group(4), m.group("tipo").title().replace("Hsbc", "HSBC")
     if not tarjeta:
         m = RE_TARJETA_SOLA.search("\n".join(lineas))
         if m:
@@ -93,6 +100,7 @@ def leer(lineas: list[str], ruta_pdf=None):
         y = anio - 1 if mes > mes_ext else anio
         return f"{int(d):02d}/{mes:02d}/{y}"
 
+    ultimo = None                 # la operación de la línea anterior (para "CASH ADVANCE FEE")
     for n, linea in enumerate(lineas, start=1):
         if linea.startswith("====="):
             mp = re.search(r"(\d+)", linea)
@@ -109,11 +117,16 @@ def leer(lineas: list[str], ruta_pdf=None):
             continue
         m = RE_MOV.match(linea)
         if not m or m.group("m1") not in MESES or m.group("m2") not in MESES:
+            ms = RE_SUBLINEA.match(linea)
+            if ms and ultimo is not None and not RE_TIPO.search(ms.group("t")):
+                ultimo.descripcion = limpiar(f"{ultimo.descripcion} {ms.group('t')}")   # "CASH ADVANCE FEE"
+            ultimo = None
             continue
         valor = leer_importe(m.group("imp"))
         importe = valor if m.group("cr") else -valor
-        ext.movimientos.append(Movimiento(fecha(m.group("d1"), m.group("m1")), limpiar(m.group("desc")),
-                                          importe, None, f"Page {pagina}, line {n}"))
+        ultimo = Movimiento(fecha(m.group("d1"), m.group("m1")), limpiar(m.group("desc")),
+                            importe, None, f"Page {pagina}, line {n}")
+        ext.movimientos.append(ultimo)
 
     if final_resumen is not None:
         if ext.saldo_final is None:

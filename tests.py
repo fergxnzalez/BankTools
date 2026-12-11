@@ -1089,6 +1089,25 @@ class HsbcCardTests(unittest.TestCase):
                           ('30/12/2020', D('-1049.60')), ('08/01/2021', D('90.00')), ('10/01/2021', D('-100.00'))])
         self.assertEqual(ext.movimientos[1].descripcion, 'SAMPLE SHOP MADRID ES EUR 20.00')
 
+    def test_2018_visa_statement_balance_not_readable(self):
+        """2018 statements: the balance next to the date uses a font without text; card type without CARD."""
+        from bancos import hsbc_card
+        from bancos.comun import comprobar
+        lines = [l.replace('PREMIER CREDIT CARD HKD100,000.00', 'HSBC VISA PLATINUM HKD100,000.00')
+                  .replace('4500 1111 2222 3333 PREMIER CREDIT CARD', '4500 1111 2222 3333 HSBC VISA PLATINUM')
+                 for l in HSBC_CARD_LINES]
+        i = lines.index('                                                  12 JAN 2021     HKD1,250.40')
+        lines[i:i + 1] = ['                                                  12 JAN 2021',
+                          '                                                                  !"#/*,&&\'&&']
+        j = next(k for k, l in enumerate(lines) if 'LOCAL SHOP' in l)
+        lines.insert(j + 1, '                   CASH ADVANCE FEE')
+        [ext] = hsbc_card.leer(lines)
+        self.assertEqual(comprobar(ext), [])
+        self.assertEqual(ext.cuenta, 'HSBC Visa Platinum 3333')
+        self.assertEqual(ext.saldo_final, D('-1250.40'))                  # from STATEMENT BALANCE
+        self.assertEqual(ext.movimientos[-1].descripcion, 'LOCAL SHOP HONG KONG HK CASH ADVANCE FEE')
+        self.assertEqual(ext.movimientos[1].descripcion, 'SAMPLE SHOP MADRID ES EUR 20.00')
+
     def test_balance_in_credit_and_no_transactions(self):
         from bancos import hsbc_card
         import statements
