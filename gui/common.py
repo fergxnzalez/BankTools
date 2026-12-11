@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE))
 
 import tkinter as tk  # noqa: E402
 import ui_theme as theme  # noqa: E402
+from bancos.comun import archivo_oculto  # noqa: E402,F401
 from tkinter import filedialog, messagebox, simpledialog, ttk  # noqa: E402
 
 APP_NAME = "BankTools"
@@ -70,6 +71,7 @@ def enable_drop(widget, callback, extensions=()) -> bool:
                 files += sorted(f for f in p.iterdir() if f.is_file())
             else:
                 files.append(p)
+        files = [f for f in files if not archivo_oculto(f)]       # "._x.pdf" (Mac metadata) etc.
         if extensions:
             files = [f for f in files if f.suffix.lower() in extensions]
         if files:

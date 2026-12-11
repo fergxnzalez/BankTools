@@ -20,7 +20,7 @@ import pdfplumber
 from bancos import BANCOS, BANCOS_CSV
 from datetime import datetime
 
-from bancos.comun import Extracto, PasswordRequired, abrir_pdf, comprobar, escribir_csv, texto_pagina
+from bancos.comun import Extracto, PasswordRequired, abrir_pdf, archivo_oculto, comprobar, escribir_csv, texto_pagina
 
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / "input"
@@ -354,7 +354,7 @@ def convert(files, output: Path, log=print, passwords=(), failed=None, per_accou
     statement. Statements whose account number is unknown still get their own CSV."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    files = sorted(Path(f) for f in files if Path(f).suffix.lower() in EXTENSIONS)
+    files = sorted(Path(f) for f in files if Path(f).suffix.lower() in EXTENSIONS and not archivo_oculto(f))
     if not files:
         log("No PDF or CSV files selected.")
         return 0, 0

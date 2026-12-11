@@ -216,7 +216,9 @@ def note_claude(pdf: Path, text: str) -> None:
 
 
 def problems() -> list[dict]:
-    items = list(load().get("problems", {}).values())
+    from bancos.comun import archivo_oculto
+    # "._x.pdf" files (Mac metadata) listed by older versions are not statements: not shown
+    items = [it for it in load().get("problems", {}).values() if not archivo_oculto(it["pdf"])]
     for it in items:
         it["exists"] = Path(it["pdf"]).exists()
     return sorted(items, key=lambda x: (x.get("bank", ""), x["name"]))

@@ -94,7 +94,7 @@ class StatementsTab(ttk.Frame):
         known = {p.resolve() for p in self.files}
         for p in paths:
             p = Path(p)
-            if p.suffix.lower() in (".pdf", ".csv") and p.resolve() not in known:
+            if p.suffix.lower() in (".pdf", ".csv") and not archivo_oculto(p) and p.resolve() not in known:
                 self.files.append(p)
                 known.add(p.resolve())
                 self.listbox.insert("end", str(p))

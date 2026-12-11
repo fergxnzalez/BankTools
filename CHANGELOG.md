@@ -1,5 +1,9 @@
 # BankTools – changes
 
+## 2.1.2
+- Files starting with "._" (metadata the Mac creates next to each file on shared disks and folders)
+  are ignored: they are no longer added, converted or listed in Problems.
+
 ## 2.1.1
 - Fix: since 2.1.0 some PDFs came out with words split in two ("W ithdrawal", "Sum m ary"), so HSBC
   statements were not recognised. The text is now only re-separated when it really comes out glued.

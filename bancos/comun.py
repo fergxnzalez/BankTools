@@ -114,6 +114,14 @@ def escribir_csv(ext: Extracto, ruta: Path) -> None:
             w.writerow([m.fecha, recortar(m.descripcion), f"{m.importe:.2f}"])
 
 
+# --------------------------------------------------------------------------- ficheros que no son extractos
+def archivo_oculto(ruta) -> bool:
+    """Ficheros del sistema que no son extractos aunque terminen en .pdf/.csv: los "._nombre.pdf" que
+    crea el Mac en discos y carpetas compartidas (metadatos), ocultos (".algo"), y bloqueos de Office ("~$")."""
+    nombre = Path(ruta).name
+    return nombre.startswith((".", "~$")) or nombre.lower() in ("thumbs.db", "desktop.ini")
+
+
 # --------------------------------------------------------------------------- texto de una página
 # Algunos PDF no llevan espacios entre palabras: las separan solo con un hueco pequeño, y con la
 # tolerancia normal de pdfplumber (3 pt) salen pegadas ("31October2023", "TransactionDetails").

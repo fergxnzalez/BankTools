@@ -1061,6 +1061,19 @@ class HsbcGluedTextTests(unittest.TestCase):
         self.assertEqual([i['item'] for i in find_unsafe('MrJohnSmith', 'x')], ['MrJohnSmith'])
 
 
+class HiddenFilesTests(unittest.TestCase):
+    def test_mac_metadata_files_are_ignored(self):
+        import statements
+        from bancos.comun import archivo_oculto
+        self.assertTrue(archivo_oculto('/x/._Statement 2024.pdf'))
+        self.assertTrue(archivo_oculto('~$book.csv'))
+        self.assertFalse(archivo_oculto('/x/Statement 2024.pdf'))
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / '._Statement.pdf').write_bytes(b'\x00\x05\x16\x07 Mac metadata')
+        log = []
+        self.assertEqual(statements.convert([tmp / '._Statement.pdf'], tmp / 'out', log.append), (0, 0))
+
+
 class HsbcCardTests(unittest.TestCase):
     def test_card_statement(self):
         from bancos import BANCOS, hsbc_card
