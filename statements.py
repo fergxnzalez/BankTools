@@ -20,7 +20,7 @@ import pdfplumber
 from bancos import BANCOS, BANCOS_CSV
 from datetime import datetime
 
-from bancos.comun import Extracto, PasswordRequired, abrir_pdf, comprobar, escribir_csv
+from bancos.comun import Extracto, PasswordRequired, abrir_pdf, comprobar, escribir_csv, texto_pagina
 
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / "input"
@@ -34,7 +34,7 @@ def extract_lines(pdf_path: Path, passwords=()) -> list[str]:
     with abrir_pdf(pdf_path, passwords) as pdf:
         for n, page in enumerate(pdf.pages, start=1):
             lines.append(f"===== PÁGINA {n} =====")  # page marker used by the bank readers
-            lines.extend((page.extract_text(layout=True) or "").splitlines())
+            lines.extend(texto_pagina(page).splitlines())
     return lines
 
 

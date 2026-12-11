@@ -1,5 +1,15 @@
 # BankTools – changes
 
+## 2.1.0
+- New: HSBC Hong Kong credit card statements (Premier Credit Card, Visa…) → the usual CSV.
+  Purchases and charges negative, "CR" (payments to the card, refunds) positive; the balance is checked
+  (previous balance + transactions = statement balance).
+- HSBC Hong Kong account statements: PDFs whose words come out glued together ("31October2023") and
+  with several transactions on the same date are now read. The time deposits table no longer causes
+  an error.
+- Text of PDFs without spaces between words is now separated correctly (for every bank).
+- Anonymizer: dates like "13DEC" stay valid dates; generic words glued together are kept.
+
 ## 2.0.1
 - Menu bar (on a Mac, at the top of the screen):
   File (add statements, open a CSV, open the output / Library folder), View (go to any tab, Problems),

@@ -86,6 +86,11 @@ Supported banks
                        and one per currency of "Foreign Currency Savings". The year comes from the
                        statement date (December rows in a January statement = previous year).
                        It replaces the HSBC reader created with Claude (that one is no longer used).
+                       Also PDFs without spaces between words and with several transactions per date.
+  HSBC Hong Kong       credit card statement PDF (Premier Credit Card, Visa...), one CSV per card
+  Credit Card          account. Purchases and charges are negative, "CR" lines (payments to the card,
+                       refunds) positive. Date = post date. The amount in foreign currency stays in
+                       the description. Previous balance + transactions = statement balance.
   Wio                  the bank's CSV, one CSV per account (and currency)
 
 Scanned Emirates NBD statements (local AI)
@@ -378,7 +383,8 @@ BankTools.py           starts the window (tabs in gui\: one file per tab)
 gui\                   convert_tab, library_tab, viewer_tab, balances_tab, banks_tab,
                        problems_panel, settings_tab, update_bar, anonymize_tab, common
 statements.py          bank statements -> CSV (tries every reader that recognises a PDF)
-bancos\                built-in readers (adcb, enbd, enbd_ia, ia_local, scpb, scb, hsbc, citipb,
+bancos\                built-in readers (adcb, enbd, enbd_ia, ia_local, scpb, scb, hsbc, hsbc_card,
+                       citipb,
                        citipb_summary, citi, wio) and comun.py (balance checks, CSV format)
 library.py             the Library (archive by bank / account / year / month)
 bank_registry.py       Working / Checked ticks, Problems list, CSV <-> PDF links

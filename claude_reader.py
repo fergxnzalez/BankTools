@@ -245,12 +245,15 @@ def find_unsafe(text: str, original: str, extra_words=(), approved=()) -> list[d
        - numbers of 5+ digits that also appear in the original, and any number of 8+ digits.
     'approved': words / numbers the person marked as not sensitive (case-insensitive).
     Returns [{"item", "kind": "word"/"number", "count"}], most frequent first."""
+    from anonymize import _CAMEL, kept_word
     allowed = _allowed_words(extra_words)
     ok = {_norm(a) for a in approved}
     found: dict[tuple, int] = {}
     for w in RE_WORD.findall(text):
         for piece in RE_DIGIT_MASK.split(w):   # ER + XXXXXXXXX (masked number) -> only "ER" is checked
-            if len(piece) > 2 and set(piece) - set("Xx") and _norm(piece) not in allowed and _norm(piece) not in ok:
+            if (len(piece) > 2 and set(piece) - set("Xx") and not kept_word(piece, allowed)
+                    and not all(set(p) <= set("Xx") or kept_word(p, allowed) for p in _CAMEL.split(piece))
+                    and _norm(piece) not in ok):
                 found[(piece, "word")] = found.get((piece, "word"), 0) + 1
     long_original = set(re.findall(r"\d{5,}", original))
     for n in re.findall(r"\d{5,}", text):

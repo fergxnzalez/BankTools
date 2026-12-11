@@ -114,6 +114,43 @@ def escribir_csv(ext: Extracto, ruta: Path) -> None:
             w.writerow([m.fecha, recortar(m.descripcion), f"{m.importe:.2f}"])
 
 
+# --------------------------------------------------------------------------- texto de una página
+def _tolerancia_palabras(page) -> float | None:
+    """Algunos PDF no llevan espacios entre palabras: las separan solo con un hueco pequeño. Con la
+    tolerancia por defecto de pdfplumber (3 pt) esas palabras salen pegadas ("31October2023",
+    "CREDITCARDPAYMENT"). Devuelve una tolerancia menor si el PDF es de ese tipo (None = la normal)."""
+    chars = page.chars
+    huecos, tamanos = [], []
+    for a, b in zip(chars, chars[1:]):
+        if a["text"].isspace() or b["text"].isspace():
+            continue                       # con un espacio de verdad entre medias, ya se separan
+        if abs(a["top"] - b["top"]) > 1 or b["x0"] <= a["x0"]:
+            continue                       # otra línea u otro bloque
+        huecos.append((b["x0"] - a["x1"], a.get("size") or 8))
+        tamanos.append(a.get("size") or 8)
+    if not huecos:
+        return None
+    tamanos.sort()
+    tol = max(0.5, 0.1 * tamanos[len(tamanos) // 2])   # dentro de una palabra el hueco es casi 0
+    if tol >= 3:
+        return None
+    sin_espacio = sum(1 for h, _ in huecos if tol < h < 3)
+    if sin_espacio >= 10 and sin_espacio >= 0.02 * len(huecos):
+        return tol
+    return None
+
+
+def texto_pagina(page) -> str:
+    """Texto de la página con sus posiciones (layout), igual para los lectores y el anonimizador."""
+    try:
+        tol = _tolerancia_palabras(page)
+    except Exception:
+        tol = None
+    if tol is None:
+        return page.extract_text(layout=True) or ""
+    return page.extract_text(layout=True, x_tolerance=tol) or ""
+
+
 # --------------------------------------------------------------------------- PDF con contraseña
 # Contraseña que ha funcionado para cada PDF (solo en memoria, nunca se guarda en disco).
 CONTRASENAS: dict[str, str] = {}

@@ -19,6 +19,10 @@ Estructura ("... Account Transaction History"), una tabla por cuenta:
 - Signo: si hay saldo, el que cuadra con el saldo anterior; si no, la columna (Deposit/Withdrawal)
   según la posición del importe bajo la cabecera.
 - Saldo de cierre = último saldo de la tabla (este extracto no tiene fila C/F).
+- Varias operaciones el mismo día: la fecha va solo en la primera; las demás son líneas sangradas
+  con importes (y quizá líneas de descripción antes). Cada operación termina en su línea de importes.
+- Algunos de estos PDF no llevan espacios entre palabras ("31October2023", "B/FBALANCE"): las
+  expresiones aceptan el texto pegado (y comun.texto_pagina ya intenta separarlo al extraerlo).
 """
 
 import re
@@ -36,20 +40,21 @@ MESES_LARGOS = {m: i for i, m in enumerate(
     ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER",
      "OCTOBER", "NOVEMBER", "DECEMBER"], start=1)}
 
-RE_CABECERA = re.compile(r"^(?P<pre>\s*(?:(?P<ccy>\S+)\s+)?)Date\s+Transaction\s+Details\s+Deposit\s+"
+RE_CABECERA = re.compile(r"^(?P<pre>\s*(?:(?P<ccy>\S+)\s+)?)Date\s+Transaction\s*Details\s+Deposit\s+"
                          r"Withdrawal\s+Balance\s*$", re.I)
-RE_FECHA_EXTRACTO = re.compile(r"^\s*(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s*$")
-RE_FILA = re.compile(r"^\s*(?:(?P<cur>[A-Z]{3})\s+)?(?P<d>\d{1,2})\s+(?P<m>[A-Za-z]{3})\b\s*(?P<resto>.*)$")
+RE_FECHA_EXTRACTO = re.compile(r"^\s*(\d{1,2})\s*([A-Za-z]+?)\s*(\d{4})\s*$")
+RE_FILA = re.compile(r"^\s*(?:(?P<cur>[A-Z]{3})\s+)?(?P<d>\d{1,2})\s*(?P<m>[A-Za-z]{3})(?![a-z\d])\s*(?P<resto>.*)$")
 RE_IMP = re.compile(r"(?<!\S)-?[\d,]*\d\.\d{2}(?:DR)?(?!\S)")
-RE_BF = re.compile(r"B/F\s+BALANCE|BALANCE\s+B/F|BROUGHT\s+FORWARD", re.I)
-RE_CF = re.compile(r"C/F\s+BALANCE|BALANCE\s+C/F|CARRIED\s+FORWARD", re.I)
-RE_FIN = re.compile(r"Total\s+Relationship\s+Balance|Important\s+Notice|^\s*The\s+\S+\s+and\s+\S+\s+Banking",
+RE_BF = re.compile(r"B/F\s*BALANCE|BALANCE\s*B/F|BROUGHT\s*FORWARD", re.I)
+RE_CF = re.compile(r"C/F\s*BALANCE|BALANCE\s*C/F|CARRIED\s*FORWARD", re.I)
+RE_FIN = re.compile(r"Total\s*Relationship\s*Balance|Important\s*Notice|^\s*Time\s*Deposits?\s*$|"
+                    r"^\s*Deposit\s*Currency|^\s*The\s*\S+?\s*and\s*\S+?\s*Banking",
                     re.I)
 
 
 def detectar(texto: str) -> bool:
-    return ("HSBC" in texto.upper() and re.search(r"B/F\s+BALANCE", texto, re.I) is not None
-            and re.search(r"Date\s+Transaction\s+Details\s+Deposit\s+Withdrawal\s+Balance", texto, re.I)
+    return ("HSBC" in texto.upper() and RE_BF.search(texto) is not None
+            and re.search(r"Date\s+Transaction\s*Details\s+Deposit\s+Withdrawal\s+Balance", texto, re.I)
             is not None)
 
 
@@ -69,7 +74,9 @@ def _fecha_extracto(lineas):
 
 def _titulo(linea: str) -> str:
     t = limpiar(re.sub(r"\(?continued\)?", "", linea, flags=re.I))
-    return t
+    # PDF sin espacios entre palabras: "HKDSavings" -> "HKD Savings" (mismo nombre de cuenta siempre)
+    t = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", t)
+    return limpiar(t)
 
 
 def leer(lineas: list[str], ruta_pdf=None):
@@ -83,6 +90,8 @@ def leer(lineas: list[str], ruta_pdf=None):
     moneda = ""
     pendiente = None          # fila con fecha cuyos importes van en una línea posterior
     ultimo = None             # último movimiento (para añadir líneas de descripción)
+    ultima_fila = None        # fecha y moneda de la última fila con fecha (varias operaciones por fecha)
+    suelto: list[str] = []    # líneas sin fecha ni importes tras una operación cerrada
     previa = ""
     pagina = 0
     avisos: list[str] = []
@@ -102,6 +111,13 @@ def leer(lineas: list[str], ruta_pdf=None):
             return f"{d:02d}/{mes_txt}/????"
         y = anio - 1 if (mes_ext and mes > mes_ext) else anio
         return f"{d:02d}/{mes:02d}/{y}"
+
+    def soltar():
+        """Líneas sueltas que no acabaron en una operación: son descripción de la anterior."""
+        nonlocal suelto
+        if suelto and ultimo is not None:
+            ultimo.descripcion = limpiar(ultimo.descripcion + " " + " ".join(suelto))
+        suelto = []
 
     def cerrar(fila, importes, donde):
         """fila = (fecha, descripción, moneda); importes = [(token, fin de columna)]."""
@@ -142,7 +158,9 @@ def leer(lineas: list[str], ruta_pdf=None):
             ext.avisos.append(f"{donde}: transaction without amount ({fila[1]}).")
             return None
         importe = abs(importe) if dep is not None else -abs(importe)
-        previo = ext.movimientos[-1].saldo if ext.movimientos else ext.saldo_inicial
+        previo = ext.saldo_inicial            # saldo antes de esta fila (el calculado si no lo da)
+        for m in ext.movimientos:
+            previo = m.saldo if m.saldo is not None else (None if previo is None else previo + m.importe)
         if saldo is not None and previo is not None:
             # el signo que cuadra con el saldo (por si la columna se ha leído desplazada)
             if abs(previo + importe - saldo) > TOLERANCIA and abs(previo - importe - saldo) <= TOLERANCIA:
@@ -159,9 +177,11 @@ def leer(lineas: list[str], ruta_pdf=None):
         if linea.startswith("====="):
             mp = re.search(r"(\d+)", linea)
             pagina = int(mp.group(1)) if mp else pagina + 1
-            ultimo, cols = None, None
+            soltar()
+            ultimo, cols, ultima_fila = None, None, None
             continue
         if not linea.strip():
+            soltar()
             ultimo = None
             continue
         donde = f"Page {pagina}, line {n}"
@@ -174,14 +194,16 @@ def leer(lineas: list[str], ruta_pdf=None):
             fin = lambda palabra: re.search(palabra, linea, re.I).end()  # noqa: E731
             cols = (fin(r"Deposit"), fin(r"Withdrawal"), fin(r"Balance"))
             sangria = len(mh.group("pre"))
-            moneda, pendiente, ultimo = "", None, None
+            soltar()
+            moneda, pendiente, ultimo, ultima_fila = "", None, None, None
             previa = linea
             continue
         previa = linea
         if cols is None:
             continue
         if RE_FIN.search(linea):
-            cols, pendiente, ultimo = None, None, None
+            soltar()
+            cols, pendiente, ultimo, ultima_fila = None, None, None, None
             continue
 
         encontrados = [m for m in RE_IMP.finditer(linea) if m.start() > cols[0] - 25]
@@ -192,9 +214,11 @@ def leer(lineas: list[str], ruta_pdf=None):
         if mf and mf.group("m").upper() in MESES and (mf.group("cur") is None or con_moneda):
             if pendiente:
                 avisos.append(f"{pendiente[3]}: transaction without amount ({pendiente[1]}).")
+            soltar()
             if mf.group("cur"):
                 moneda = mf.group("cur")
             fila = (fecha(int(mf.group("d")), mf.group("m")), mf.group("resto"), moneda, donde)
+            ultima_fila = fila
             if importes:
                 ultimo = cerrar(fila, importes, donde)
                 pendiente = None
@@ -210,8 +234,15 @@ def leer(lineas: list[str], ruta_pdf=None):
             else:
                 pendiente = fila
             continue
-        if ultimo is not None and not importes and len(linea) - len(linea.lstrip()) > sangria + 2:
-            ultimo.descripcion = limpiar(ultimo.descripcion + " " + linea)
+        sangrada = len(linea) - len(linea.lstrip()) > sangria + 2
+        if importes and ultima_fila and sangrada:
+            # otra operación del mismo día: la fecha solo aparece en la primera ("5Oct ... / ... 55,000.00")
+            fila = (ultima_fila[0], " ".join(suelto + [texto]), ultima_fila[2], donde)
+            suelto = []
+            ultimo = cerrar(fila, importes, donde)
+            continue
+        if ultimo is not None and not importes and sangrada:
+            suelto.append(linea.strip())    # ¿descripción de la operación siguiente o de la anterior?
 
     resultado = []
     for nombre in orden:

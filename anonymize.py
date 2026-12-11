@@ -77,6 +77,29 @@ _MONTH_WORDS = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", 
                 "OCTOBER", "NOVEMBER", "DECEMBER"] + MONTHS
 _MON = "(?:" + "|".join(sorted(_MONTH_WORDS, key=len, reverse=True)) + r")\.?(?![A-Za-z])"
 RE_DAY_MONTH = re.compile(r"(?<![\d/.,-])(?P<d>\d{1,2})[ -](?=" + _MON + r")(?!\S+[ -]?\d{2,4}\b)", re.I)
+# Boundaries inside glued words: "TransactionDetails" | "HKDSavings" -> HKD|Savings
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def kept_word(word: str, allowed) -> bool:
+    """True if the anonymizer keeps this word as it is. PDFs without spaces glue words together
+    ("TransactionDetails", "HKDSavings", "B/FBALANCE"): each piece counts as if it had spaces around
+    it, so never more is kept than with spaces. (Also used by the check before sending to Claude.)"""
+    if len(word) <= 2 or _strip_accents(word.lower()) in allowed:
+        return True
+    parts = _CAMEL.split(word)
+    if len(parts) > 1:
+        return all(kept_word(p, allowed) for p in parts)
+    if word.isupper():                      # "FBALANCE" = "F" + "BALANCE"
+        for cut in (1, 2):
+            for longer in (word[cut:], word[:-cut]):
+                if len(longer) >= 5 and _strip_accents(longer.lower()) in allowed:
+                    return True
+    return False
+
+
+# Day glued to the month ('13DEC', '6Sep'), as in card statements and PDFs without spaces
+RE_DAY_MONTH_GLUED = re.compile(r"(?<![\w/.,-])(?P<d>\d{1,2})(?=" + _MON + r")(?!\S+[ -]?\d{2,4}\b)", re.I)
 RE_MONTH_DAY = re.compile(r"\b(?P<m>" + _MON + r")(?P<sep> )(?P<d>\d{1,2})\b(?![/.:\d])", re.I)
 RE_DATE_TEXT = re.compile(r"\b(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})\b|\b(\d{4})([/.-])(\d{1,2})\6(\d{1,2})\b"
                           r"|\b(\d{1,2})([ -]?)(" + "|".join(MONTHS) + r")[A-Z]*\10(\d{4}|\d{2})\b", re.I)
@@ -112,8 +135,11 @@ class Anonymizer:
                 return "".join(out)
 
     def _word(self, word: str) -> str:
-        if len(word) <= 2 or _strip_accents(word.lower()) in self.allowed:
+        if kept_word(word, self.allowed):
             return word
+        parts = _CAMEL.split(word)          # "MrJohnSmith" -> "Mr" + "Xxxx" + "Xxxxx"
+        if len(parts) > 1:
+            return "".join(self._word(p) for p in parts)
         return "".join("X" if c.isupper() else "x" for c in word)
 
     def _random_day(self, year: int, month: int) -> int:
@@ -151,8 +177,8 @@ class Anonymizer:
 
     def _plain_text(self, value: str) -> str:
         """Words -> X, digits -> random digits. A day next to a month name without year ('13 Dec',
-        '13-DEC', 'Dec 13') becomes another VALID day (1-28), so it is still a real date (never '72 Dec')."""
-        days = sorted([(m.start("d"), m.end("d")) for rx in (RE_DAY_MONTH, RE_MONTH_DAY) for m in rx.finditer(value)])
+        '13-DEC', '13DEC', 'Dec 13') becomes another VALID day (1-28), so it is still a real date (never '72 Dec')."""
+        days = sorted([(m.start("d"), m.end("d")) for rx in (RE_DAY_MONTH, RE_DAY_MONTH_GLUED, RE_MONTH_DAY) for m in rx.finditer(value)])
         if days:
             out, last = [], 0
             for a, b in days:
@@ -445,14 +471,14 @@ def anonymize_pdf(source, destination=None, seed=None, passwords=()) -> Path:
         import pdfplumber  # noqa: F401
     except ModuleNotFoundError:
         raise ValueError("PDF support is not installed (pdfplumber). See README: PDF support.")
-    from bancos.comun import abrir_pdf
+    from bancos.comun import abrir_pdf, texto_pagina
     source = Path(source)
     anon = Anonymizer(seed)
     destination = Path(destination) if destination else _anonymous_name(anon, source, ".txt")
     lines, no_text = [], []
     with abrir_pdf(source, passwords) as pdf:
         for n, page in enumerate(pdf.pages, start=1):
-            text = page.extract_text(layout=True) or ""
+            text = texto_pagina(page)
             if not text.strip():
                 no_text.append(n)
             lines.append(f"===== PÁGINA {n} =====")

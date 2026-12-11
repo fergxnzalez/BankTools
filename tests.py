@@ -1,5 +1,6 @@
 """Automatic checks. Run:  py tests.py   (or .venv\\Scripts\\python tests.py)"""
 import datetime as dt
+import re
 import tempfile
 import unittest
 from decimal import Decimal as D
@@ -888,6 +889,175 @@ class HsbcTests(unittest.TestCase):
     def test_replaces_the_custom_reader(self):
         import bancos
         self.assertIn('HSBC Hong Kong (Statement of Account)', bancos.SUSTITUIDOS)
+
+
+HSBC_GLUED_LINES = """===== PÁGINA 1 =====
+          MRJOHNSAMPLE                             Number :         123-456789-833
+          www.hsbc.com.hk                                     Page1of 2
+                                                                    31October2023
+          HKDSavings
+          Date  TransactionDetails              Deposit  Withdrawal  Balance
+          6Sep  B/FBALANCE                                          1,000.00
+          7Sep  CREDITCARDPAYMENT
+                4500111122223333                             100.00   900.00
+          5Oct  TRANSFER
+                FROMSAMPLE                        50.00
+                CHEQUEDEPOSIT
+                NC2310050001(05OCT23)             25.00               975.00
+          ForeignCurrencySavings
+          CCY Date TransactionDetails           Deposit  Withdrawal  Balance
+          USD 6Sep B/FBALANCE                                         500.00
+             7Sep WITHDRAWAL                                   9.36
+                  WITHDRAWAL                                 100.00   390.64
+          TimeDeposits
+          Deposit Currency PrincipalAmount Interest Start/ Maturity+Interest Balance MI
+          0196 USD            162,000.00 5.340466% 2May2023/ 163,206.09  5
+                                          10Nov2023                  162,000.00
+          TheHongkongandShanghaiBankingCorporationLimited""".splitlines()
+
+HSBC_CARD_LINES = """===== PÁGINA 1 =====
+         MR JOHN SAMPLE                                Account number
+         FLAT 1 SAMPLE BUILDING                        4500 1111 2222 3333
+         HONG KONG                                     Card type        Credit limit
+                                                       PREMIER CREDIT CARD HKD100,000.00
+                                                Statement date Statement balance
+                                                  12 JAN 2021     HKD1,250.40
+         Post date Trans date        Description of transaction     Amount (HKD)
+                   PREVIOUS BALANCE                                    2,000.00
+                   4500 1111 2222 3333 JOHN SAMPLE 123-456789-001
+         05JAN 05JAN PAYMENT BY AUTOPAY - THANK YOU                    2,000.00CR
+         28DEC 26DEC SAMPLE SHOP        MADRID   ES EUR  20.00        190.80
+                   *EXCHANGE RATE: 9.54000
+                       Note: "CR" means Credit transaction / balance
+           Account number    Card type
+           4500 1111 2222 3333 PREMIER CREDIT CARD
+            Statement date Statement balance PO BOX NO. 12345
+              12 JAN 2021     HKD1,250.40   account number on the back of the cheque.
+         Thank you for choosing HSBC.
+===== PÁGINA 2 =====
+                 Cardholder's name        Account number       Statement date
+                  JOHN SAMPLE             4500 1111 2222 3333   12 JAN 2021
+         Post date Trans date        Description of transaction     Amount (HKD)
+                   4500 1111 4444 5555 M JANE SAMPLE
+         30DEC 29DEC SAMPLE RESTAURANT  MADRID   ES EUR 110.00      1,049.60
+                   MOBILE PAY-DEVICE:7387
+         08JAN 07JAN SAMPLE STORE REFUND MADRID  ES EUR  10.00         90.00CR
+         10JAN 09JAN LOCAL SHOP HONG KONG  HK                          100.00
+                   STATEMENT BALANCE                                   1,250.40
+                                ***** TRANSACTION SUMMARY *****
+                   CREDIT/PAYMENT          :              2,090.00CR
+                   PURCHASES AND ADVANCES  :              1,340.40""".splitlines()
+
+
+class HsbcGluedTextTests(unittest.TestCase):
+    """Some HSBC PDFs have no spaces between words and several transactions per date."""
+
+    def test_glued_statement_with_several_transactions_per_date(self):
+        from bancos import BANCOS, hsbc
+        from bancos.comun import comprobar
+        text = "\n".join(HSBC_GLUED_LINES)
+        self.assertEqual([b for b in BANCOS if b.detectar(text)], [hsbc])
+        result = {e.cuenta: e for e in hsbc.leer(HSBC_GLUED_LINES)}
+        self.assertEqual(list(result), ['HKD Savings', 'Foreign Currency Savings USD'])
+        for e in result.values():
+            self.assertEqual(comprobar(e), [], e.cuenta)
+        sav = result['HKD Savings']
+        self.assertEqual([(m.fecha, m.importe) for m in sav.movimientos],
+                         [('07/09/2023', D('-100.00')), ('05/10/2023', D('50.00')), ('05/10/2023', D('25.00'))])
+        self.assertEqual(sav.movimientos[1].descripcion, 'TRANSFER FROMSAMPLE')
+        self.assertEqual(sav.movimientos[2].descripcion, 'CHEQUEDEPOSIT NC2310050001(05OCT23)')
+        usd = result['Foreign Currency Savings USD']
+        self.assertEqual([m.importe for m in usd.movimientos], [D('-9.36'), D('-100.00')])
+
+    def test_words_are_separated_when_extracting(self):
+        try:
+            from reportlab.pdfbase.pdfmetrics import stringWidth
+            from reportlab.pdfgen import canvas
+            import pdfplumber
+        except ImportError:
+            self.skipTest('reportlab/pdfplumber not installed')
+        from bancos.comun import texto_pagina
+        tmp = Path(tempfile.mkdtemp())
+        for name, gap in (('glued.pdf', 1.8), ('normal.pdf', None)):
+            c = canvas.Canvas(str(tmp / name))
+            c.setFont('Helvetica', 8)
+            for i in range(12):
+                y, x = 800 - 12 * i, 50
+                if gap is None:
+                    c.drawString(x, y, '31 October 2023 CREDIT CARD PAYMENT')
+                else:           # each word drawn apart, no space characters (as some bank PDFs do)
+                    for w in ('31', 'October', '2023', 'CREDIT', 'CARD', 'PAYMENT'):
+                        c.drawString(x, y, w)
+                        x += stringWidth(w, 'Helvetica', 8) + gap
+                c.drawString(300, y, '41,034.26')
+            c.save()
+            with pdfplumber.open(tmp / name) as pdf:
+                first = next(l for l in texto_pagina(pdf.pages[0]).splitlines() if l.strip())
+            self.assertIn('31 October 2023 CREDIT CARD PAYMENT', first, name)
+
+    def test_anonymizer_keeps_glued_generic_words_and_valid_days(self):
+        import anonymize
+        from claude_reader import find_unsafe
+        an = anonymize.Anonymizer(seed=3)
+        self.assertEqual(an.text('Date  TransactionDetails'), 'Date  TransactionDetails')
+        self.assertEqual(an.text('B/FBALANCE'), 'B/FBALANCE')
+        self.assertEqual(an.text('MrJohnSmith'), 'MrXxxxXxxxx')
+        out = an.text('         13DEC 31DEC SAMPLE SHOP   190.80')
+        d1, d2 = int(out.split()[0][:2]), int(out.split()[1][:2])
+        self.assertTrue(1 <= d1 <= 28 and 1 <= d2 <= 28, out)
+        self.assertEqual(find_unsafe('Date TransactionDetails B/FBALANCE MrXxxxXxxxx', 'x'), [])
+        self.assertEqual([i['item'] for i in find_unsafe('MrJohnSmith', 'x')], ['MrJohnSmith'])
+
+
+class HsbcCardTests(unittest.TestCase):
+    def test_card_statement(self):
+        from bancos import BANCOS, hsbc_card
+        from bancos.comun import comprobar
+        text = "\n".join(HSBC_CARD_LINES)
+        self.assertEqual([b for b in BANCOS if b.detectar(text)], [hsbc_card])
+        [ext] = hsbc_card.leer(HSBC_CARD_LINES)
+        self.assertEqual(comprobar(ext), [])
+        self.assertEqual(ext.cuenta, 'Premier Credit Card 3333')
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('-2000.00'), D('-1250.40')))
+        self.assertEqual([(m.fecha, m.importe) for m in ext.movimientos],
+                         [('05/01/2021', D('2000.00')), ('28/12/2020', D('-190.80')),
+                          ('30/12/2020', D('-1049.60')), ('08/01/2021', D('90.00')), ('10/01/2021', D('-100.00'))])
+        self.assertEqual(ext.movimientos[1].descripcion, 'SAMPLE SHOP MADRID ES EUR 20.00')
+
+    def test_balance_in_credit_and_no_transactions(self):
+        from bancos import hsbc_card
+        import statements
+        lines = [l for l in HSBC_CARD_LINES if not re.match(r'\s*\d{2}[A-Z]{3} ', l)]
+        lines = [l.replace('HKD1,250.40', 'HKD717.28CR').replace('1,250.40', '717.28CR')
+                  .replace('2,000.00', '717.28CR') for l in lines]
+        [ext] = hsbc_card.leer(lines)
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final, ext.movimientos), (D('717.28'), D('717.28'), []))
+        self.assertEqual(statements._failing_accounts([ext]), (0, 0))      # nothing to convert, not a problem
+
+    def test_card_pdf_to_csv(self):
+        try:
+            import reportlab  # noqa: F401
+        except ImportError:
+            self.skipTest('reportlab not installed')
+        import library
+        import statements
+        tmp = Path(tempfile.mkdtemp())
+        old = (library.DEFAULT_ROOT, library.LOCATION_FILE)
+        library.DEFAULT_ROOT, library.LOCATION_FILE = tmp / 'library', tmp / 'loc.txt'
+        try:
+            pdf = tmp / 'Card_2021-01.pdf'
+            _draw_pdf(pdf, HSBC_CARD_LINES)
+            log = []
+            ok, bad = statements.convert([pdf], tmp / 'out', log.append, per_account=True)
+            self.assertEqual((ok, bad), (1, 0), '\n'.join(log))
+            [csv_file] = (tmp / 'out').glob('*.csv')
+            self.assertIn('Premier Credit Card 3333', csv_file.name)
+            rows = csv_file.read_text().splitlines()
+            self.assertEqual(rows[0], 'Date,Description,Amount')
+            self.assertIn('28/12/2020,SAMPLE SHOP MADRID ES EUR 20.00,-190.80', rows)
+            self.assertIn('05/01/2021,PAYMENT BY AUTOPAY - THANK YOU,2000.00', rows)
+        finally:
+            library.DEFAULT_ROOT, library.LOCATION_FILE = old
 
 
 class StandardCharteredPrivateBankTests(unittest.TestCase):
