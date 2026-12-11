@@ -11,15 +11,20 @@ One window with six pages, chosen in the dark sidebar on the left. Everything ru
   Banks              Problems (every PDF that could not be converted, until it converts) and
                      Readers (the banks BankTools reads, Working / Checked ticks); create or fix a
                      reader with Claude - ONLY anonymized text is sent
-  Settings           Claude API key, updates, Library folder
-Menu bar (on a Mac at the top of the screen):
-  File    add statements (Ctrl/Cmd+O), open a CSV in the Viewer, open the output / Library folder
-  View    go to a page (Ctrl/Cmd+1 ... 6), Problems
-  Tools   Anonymize a file... (safe copy to send a new layout to the developer), convert the
-          Problems again, check for updates, install update from ZIP
-  Help    this guide, what's new, about
+  Settings           Claude API key, updates, Library folder, tools (Anonymize a file..., install
+                     update from ZIP, user guide, about) and the choice of window
+Keyboard: Ctrl/Cmd+O add statements, Ctrl/Cmd+1 ... 6 go to a page.
 Each page has a "Help" link (top right) with the details. Secondary actions are in the "More" button
 and in the right-click menu of each list. A red number next to "Banks" = PDFs in Problems.
+
+THE WINDOW (version 3)
+Since 3.0 the window is a page drawn by the computer's own web engine (WebView2 on Windows, WebKit on
+a Mac) with the library pywebview. It is still 100 % local: nothing is loaded from the Internet.
+If pywebview is not installed yet (e.g. after updating from version 2 without Internet), BankTools
+opens the classic window (the one of version 2, with the same functions and a menu bar) and installs
+pywebview in the background once; the new window opens from the next start.
+To always use the classic window: Settings > Window > "Open the classic window next time" (or start
+BankTools.py --tk). The classic window has Settings > Window > "Use the new window" to come back.
 
 INSTALLATION ON WINDOWS (Windows 10/11, 64-bit)
 1. Extract the whole ZIP into a permanent folder (for example C:\BankTools).
@@ -381,8 +386,10 @@ in "backups".
 ------------------------------------------------------------------------------------------------
 FILES
 ------------------------------------------------------------------------------------------------
-BankTools.py           starts the window (tabs in gui\: one file per tab)
-gui\                   convert_tab, library_tab, viewer_tab, balances_tab, banks_tab,
+BankTools.py           starts the window: the new one (gui_web\) or, without pywebview, the classic one
+gui_web\               the window of version 3: index.html, app.css, app.js (the page), api.py (what
+                       the page asks Python), library_view.py (Library tree), app.py (opens it)
+gui\                   the classic window (one file per tab): convert_tab, library_tab, viewer_tab, balances_tab, banks_tab,
                        problems_panel, settings_tab, update_bar, anonymize_tab, common
 statements.py          bank statements -> CSV (tries every reader that recognises a PDF)
 bancos\                built-in readers (adcb, enbd, enbd_ia, ia_local, scpb, scb, hsbc, hsbc_card,
@@ -408,11 +415,11 @@ requirements.txt       libraries, fixed versions (requirements-pdf.txt: PDF supp
 Install_* / Open_* / install_windows.ps1   installation and start
 
 DRAG AND DROP
-Wherever files are chosen there is a blue "Drop ... here" area: drag files (or folders, for bank
-statements) from Finder / Explorer onto it. The Browse / Select buttons still work too. To install
-an update, the ZIP can also be dropped on the bottom bar. Drag and drop uses the optional library
-tkinterdnd2 (requirements-extra.txt); if it cannot be installed on a computer, only the buttons
-are shown.
+Drag files (or folders, for bank statements) from Finder / Explorer onto the window: on Convert they
+are added to the list, on Average balances the Excel file is loaded, on Settings a BankTools ZIP is
+installed, and on the Anonymize window they are anonymized. The Add / Select buttons still work too.
+In the classic window drag and drop uses the optional library tkinterdnd2; the new window needs
+pywebview (both in requirements-extra.txt). If they cannot be installed, only the buttons work.
 
 UNINSTALL
 Delete the BankTools folder and the desktop shortcut. Python, if it was installed, is separate.

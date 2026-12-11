@@ -1,8 +1,10 @@
 """BankTools: bank statements -> CSV for the accounting program, archive (Library), viewer,
 average balances report, and bank readers (with Claude, which only ever receives anonymized text).
-Everything runs on this computer. Python 3.10+ with Tkinter.
+Everything runs on this computer. Python 3.10+.
 
-The window is built from the modules in gui/ (one per tab).
+Since 3.0 the window is a local web page (gui_web/) shown with pywebview. If pywebview is not
+installed or cannot open a window, the classic Tk window (gui/, one module per tab) opens instead;
+'--tk' or the file interface_tk.txt always opens the classic one.
 """
 from __future__ import annotations
 
@@ -91,8 +93,33 @@ def build_window(root, background=True):
     return notebook
 
 
+CLASSIC_FILE = HERE / "interface_tk.txt"        # exists = always the classic (Tk) window
+WEB_MARKER = HERE / ".web_install_tried"
+
+
+def selftest_web() -> None:
+    """The new window without showing it: its files and every list it asks Python for."""
+    from gui_web.api import Api
+    for name in ("index.html", "app.css", "app.js"):
+        if not (HERE / "gui_web" / name).is_file():
+            raise FileNotFoundError(f"gui_web/{name} is missing")
+    api = Api()
+    api.state()
+    api.library()
+    api.problems()
+    api.readers()
+    api.viewer_files()
+    api.balances_info()
+    try:
+        import webview  # noqa: F401
+        print("SELFTEST-WEB-OK")
+    except Exception:
+        print("SELFTEST-WEB-OK (pywebview not installed: the classic window is used)")
+
+
 def selftest() -> int:
     """Opens every tab without showing the window (checks an installation)."""
+    selftest_web()
     try:
         root = make_root()
     except tk.TclError as exc:          # no screen available
@@ -106,12 +133,50 @@ def selftest() -> int:
     return 0
 
 
-def main():
-    if "--selftest" in sys.argv:
-        sys.exit(selftest())
+def web_available() -> bool:
+    try:
+        import webview  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def install_web_window() -> None:
+    """pywebview is not installed (e.g. after updating from 2.x without Internet): installs it once in
+    the background. The new window is used from the next start; until then, the classic one."""
+    import subprocess
+    extra = HERE / "requirements-extra.txt"
+    if WEB_MARKER.exists() or not extra.exists():
+        return
+    try:
+        WEB_MARKER.write_text("1")
+        subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--prefer-binary",
+                        "-q", "-r", str(extra)], capture_output=True, timeout=600)
+    except Exception:
+        pass
+
+
+def use_classic() -> bool:
+    return "--tk" in sys.argv or CLASSIC_FILE.exists()
+
+
+def run_classic():
     root = make_root()
     build_window(root)
     root.mainloop()
+
+
+def main():
+    if "--selftest" in sys.argv:
+        sys.exit(selftest())
+    if not use_classic():
+        if web_available():
+            from gui_web import app
+            if app.run(debug="--debug" in sys.argv):
+                return
+        else:       # not daemon: the installation finishes even if the window is closed meanwhile
+            threading.Thread(target=install_web_window).start()
+    run_classic()
 
 
 if __name__ == "__main__":

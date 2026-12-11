@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BankTools</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <nav id="sidebar">
+    <div class="brand"><span class="logo">B</span><span>BankTools</span></div>
+    <button class="nav" data-page="convert"><span class="ico">⇪</span><span>Convert</span></button>
+    <button class="nav" data-page="library"><span class="ico">▤</span><span>Library</span></button>
+    <button class="nav" data-page="viewer"><span class="ico">◫</span><span>Viewer</span></button>
+    <button class="nav" data-page="balances"><span class="ico">∑</span><span>Average balances</span></button>
+    <button class="nav" data-page="banks"><span class="ico">⌂</span><span>Banks</span><span class="badge" id="problem-badge" hidden></span></button>
+    <button class="nav" data-page="settings"><span class="ico">⚙</span><span>Settings</span></button>
+    <div class="spacer"></div>
+    <div class="version" id="version"></div>
+  </nav>
+
+  <main id="main">
+    <div id="pages"></div>
+    <footer id="update-bar">
+      <span id="update-text" class="status"></span>
+      <span class="grow"></span>
+      <button id="update-notes" class="btn" hidden>What's new</button>
+      <button id="update-button" class="btn primary" hidden>Update now</button>
+    </footer>
+  </main>
+
+  <div id="modal-layer" hidden></div>
+  <div id="menu-layer" hidden></div>
+  <div id="loading">Opening BankTools…</div>
+  <script src="app.js"></script>
+</body>
+</html>

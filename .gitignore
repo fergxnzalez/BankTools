@@ -20,5 +20,7 @@ library_off.txt
 output_mode.txt
 banktools_error.log
 .dnd_install_tried
+.web_install_tried
+interface_tk.txt
 *_ANONYMOUS.*
 *.pdf

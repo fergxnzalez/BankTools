@@ -1,6 +1,8 @@
 # BankTools
 
-Desktop app (Python / Tkinter, Windows and Mac) for an accounting team:
+Desktop app (Python, Windows and Mac) for an accounting team. Since 3.0 the window is a local web page
+shown with [pywebview](https://pywebview.flowrl.com/) (`gui_web/`); without pywebview the classic
+Tkinter window (`gui/`) opens instead.
 
 - **Convert** bank statements (PDF or the bank's CSV) into `Date,Description,Amount` CSV files for the
   accounting program (one file per account), checking that every balance adds up.

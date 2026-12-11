@@ -1,2 +1,4 @@
 # Optional: drag and drop of files. If it cannot be installed, the Browse buttons still work.
 tkinterdnd2>=0.3.0
+# The window of BankTools 3 (a local web page). Without it, the classic window opens.
+pywebview>=5.0

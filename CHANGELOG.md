@@ -1,5 +1,17 @@
 # BankTools – changes
 
+## 3.0.0
+- New window. Same six pages (Convert, Library, Viewer, Average balances, Banks, Settings) with a
+  cleaner, sharper look that is the same on Windows and Mac. Everything still runs on this computer.
+- Drag and drop everywhere: statements on Convert, the Excel file on Average balances, an update ZIP
+  on Settings, files to anonymize on the Anonymize window.
+- Library: Shift + click selects a range of lines; the Tags / Check columns appear only when used.
+- Viewer: the PDF page fits the width of its panel (− / + to zoom).
+- Settings: Anonymize a file..., Install update from ZIP, user guide and About are there (the new
+  window has no menu bar). Ctrl/Cmd+O and Ctrl/Cmd+1…6 still work.
+- The classic window is still included: it opens when the new one cannot (the library pywebview is
+  installed automatically the first time, Internet needed), or always with Settings > Window.
+
 ## 2.2.1
 - Library: much faster with many statements. The library index is read once and kept in memory (read
   again only when it changes), instead of once for every line of the Library window. The difference is

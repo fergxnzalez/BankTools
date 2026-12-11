@@ -52,6 +52,28 @@ class SettingsTab(ttk.Frame):
         ttk.Button(line, text="Move...", command=self.move_library).pack(side="left")
         self.lib_path.set(str(self.lib.root()))
 
+        box = card(body, "Window", "this is the classic window", fill="x", pady=(12, 0))
+        line = row(box)
+        ttk.Label(line, text="BankTools 3 has a new window. It opens when BankTools starts, unless the classic "
+                             "one was chosen.", style="Card.Muted.TLabel", wraplength=620,
+                  justify="left").pack(side="left", fill="x", expand=True)
+        ttk.Button(line, text="Use the new window", command=self.use_new_window).pack(side="left", padx=8)
+
+    def use_new_window(self):
+        (HERE / "interface_tk.txt").unlink(missing_ok=True)
+        (HERE / ".web_install_tried").unlink(missing_ok=True)     # try to install pywebview again
+        try:
+            import webview  # noqa: F401
+            ready = True
+        except Exception:
+            ready = False
+        if ready:
+            messagebox.showinfo(APP_NAME, "The new window opens the next time BankTools starts.")
+        else:
+            messagebox.showinfo(APP_NAME, "The new window needs the pywebview library. BankTools installs it "
+                                          "(Internet needed) and uses the new window from the next start. If it "
+                                          "cannot be installed, the classic window keeps opening.")
+
     # ------------------------------------------------------------ key
     def _show_key_status(self):
         key = self.cr.load_key()

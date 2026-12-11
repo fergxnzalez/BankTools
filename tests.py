@@ -1712,5 +1712,233 @@ class StatementTests(unittest.TestCase):
                                    b'20/01/2022,"OUTWARD TRANSFER TO SUPPLIER, INC",-1200.00\r\n')
 
 
+class WebWindowTests(unittest.TestCase):
+    """The 3.0 window: gui_web/api.py (what the page asks Python) and the Library tree, without a screen."""
+
+    class FakeDialogs:
+        def __init__(self):
+            self.answers = {'open_files': [], 'folder': '', 'save': ''}
+
+        def open_files(self, title='', types=(), multiple=True):
+            return self.answers['open_files']
+
+        def folder(self, title=''):
+            return self.answers['folder']
+
+        def save(self, title='', name='', types=()):
+            return self.answers['save']
+
+    def setUp(self):
+        import library
+        from gui_web import api as web_api
+        self.lib, self.web = library, web_api
+        self.tmp = Path(tempfile.mkdtemp())
+        self.old_lib = (library.DEFAULT_ROOT, library.LOCATION_FILE)
+        library.DEFAULT_ROOT, library.LOCATION_FILE = self.tmp / 'library', self.tmp / 'loc.txt'
+        self.old_files = (web_api.MODE_FILE, web_api.GROUPS_FILE, web_api.CLASSIC_FILE, web_api.open_path)
+        web_api.MODE_FILE, web_api.GROUPS_FILE = self.tmp / 'mode.txt', self.tmp / 'groups.json'
+        web_api.CLASSIC_FILE = self.tmp / 'interface_tk.txt'
+        self.opened = []
+        web_api.open_path = self.opened.append                  # never opens Explorer / Finder in the tests
+        self.dialogs = self.FakeDialogs()
+        self.api = web_api.Api(self.dialogs)
+        self.api._output = self.tmp / 'out'
+
+    def tearDown(self):
+        import shutil
+        self.lib.DEFAULT_ROOT, self.lib.LOCATION_FILE = self.old_lib
+        (self.web.MODE_FILE, self.web.GROUPS_FILE, self.web.CLASSIC_FILE, self.web.open_path) = self.old_files
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def add(self, bank, account, name, *rows):
+        from bancos.comun import Movimiento
+        pdf = self.tmp / name
+        pdf.write_bytes(b'%PDF ' + name.encode())
+        moves = [Movimiento(d, desc, D(a), None, f'Page {n}, line 1') for n, (d, desc, a) in enumerate(rows, 1)]
+        return self.lib.add_statement(bank, account, moves, pdf)
+
+    def walk(self, nodes):
+        for n in nodes:
+            yield n
+            yield from self.walk(n['children'])
+
+    def test_library_tree_columns_sorting_and_gaps(self):
+        from gui_web import library_view
+        self.add('HSBC', 'Savings', 'jan.pdf', ('05/01/2022', 'A', '10.00'), ('06/01/2022', 'B', '-2.50'))
+        self.add('HSBC', 'Savings', 'mar.pdf', ('05/03/2022', 'C', '1.00'))          # February missing
+        self.add('ADCB', 'Current', 'x.pdf', ('01/02/2022', 'D', '-100.00'))
+        nodes, by_node = library_view.build(self.lib, 'bank', True, '', problems=[])
+        self.assertEqual([n['label'] for n in nodes], ['ADCB', 'HSBC'])
+        hsbc = nodes[1]
+        self.assertEqual((hsbc['rows'], hsbc['net'], hsbc['period']), (3, '8.50', '05/01/2022 – 05/03/2022'))
+        account = hsbc['children'][0]
+        self.assertEqual(account['check'], '⚠ missing 2022-02')
+        self.assertEqual(len(by_node[account['id']]), 2)
+        leaves = [n for n in self.walk(nodes) if n['leaf']]
+        self.assertEqual(sorted(n['label'] for n in leaves), ['jan.pdf', 'mar.pdf', 'x.pdf'])
+        self.assertEqual(library_view.used_columns(nodes), {'tags': False, 'check': True})
+        nodes, _ = library_view.build(self.lib, 'bank', True, '', 'net', False, problems=[])
+        self.assertEqual([n['label'] for n in nodes], ['ADCB', 'HSBC'])              # -100 before 8.50
+        nodes, _ = library_view.build(self.lib, 'bank', True, '', 'rows', True, problems=[])
+        self.assertEqual([n['label'] for n in nodes], ['HSBC', 'ADCB'])
+        nodes, _ = library_view.build(self.lib, 'year', True, 'adcb', problems=[])
+        self.assertEqual(nodes[0]['label'], '2022')
+        self.assertEqual([n['label'] for n in self.walk(nodes) if n['leaf']], ['x.pdf'])
+        problems = [{'bank': 'ADCB', 'accounts': ['Current']}]
+        nodes, _ = library_view.build(self.lib, 'bank', True, '', problems=problems)
+        self.assertEqual(nodes[0]['children'][0]['check'], '⚠ 1 PDF(s) in Problems')
+
+    def test_library_actions_by_node(self):
+        import json as _json
+        self.add('HSBC', 'Savings', 'jan.pdf', ('05/01/2022', 'A', '10.00'))
+        self.add('HSBC', 'Savings', 'feb.pdf', ('05/02/2022', 'B', '-1.00'))
+        data = self.api.library()
+        _json.dumps(data)                                         # everything can go to the page
+        bank = data['nodes'][0]
+        account = bank['children'][0]
+        self.assertIn('2 statement(s)', data['summary'])
+        self.assertIn('imported', self.api.library_set_sage([account['id']]))
+        self.assertTrue(all(e.get('sage') for e in self.lib.entries()))
+        self.api.library_set_sage([account['id']])               # toggle back
+        self.assertFalse(any(e.get('sage') for e in self.lib.entries()))
+        self.api.library_tags([bank['id']], 'Client A, Pending')
+        self.api.library_tags([bank['id']], '-Pending')
+        self.assertEqual(self.lib.all_tags(), ['Client A'])
+        self.assertEqual(self.api.library_tags_info([bank['id']])['current'], ['Client A'])
+        self.dialogs.answers['folder'] = str(self.tmp / 'sage')
+        res = self.api.library_export([account['id']])
+        self.assertEqual(res['files'], ['HSBC_Savings_2022-01_to_2022-02.csv: 2 rows, 05/01/2022 – 05/02/2022'])
+        self.assertEqual(self.opened, [str(self.tmp / 'sage')])
+        both = self.api.library_open([account['id']])
+        self.assertTrue(both['csv'].endswith('.csv') and both['pdf'] == '')
+        self.api.library()
+        leaf = [n for n in self.walk(self.api.library()['nodes']) if n['leaf']][0]
+        one = self.api.library_open([leaf['id']])
+        self.assertTrue(one['pdf'].endswith('.pdf'))
+        rows = self.api.viewer_load(one['csv'])
+        self.assertEqual(len(rows['pages']), 1)
+        info = self.api.library_rename_info([account['id']])
+        self.assertEqual((info['bank'], info['account'], info['whole']), ('HSBC', 'Savings', True))
+        self.assertEqual(self.api.library_rename([account['id']], 'Savings 001'), '2 month file(s) moved to Savings 001.')
+        self.assertEqual(self.lib.accounts(), [('HSBC', 'Savings 001')])
+        bank = self.api.library()['nodes'][0]
+        self.api.library_remove([bank['id']])
+        self.assertEqual(self.lib.entries(), [])
+        with self.assertRaisesRegex(ValueError, 'Select an account'):
+            self.api.library_set_sage([])
+
+    def test_viewer_rows_and_totals(self):
+        csv = self.tmp / 'x.csv'
+        csv.write_bytes(b'Date,Description,Amount\r\n01/01/2022,"In, cash",100.00\r\n\r\n02/01/2022,Out,-30.50\r\n')
+        res = self.api.viewer_load(str(csv))
+        self.assertEqual([(r['description'], r['neg']) for r in res['rows']], [('In, cash', False), ('Out', True)])
+        self.assertIn('in 100.00', res['info'])
+        self.assertIn('net 69.50', res['info'])
+        (self.tmp / 'out').mkdir()
+        (self.tmp / 'out' / 'a.csv').write_text('x', encoding='utf-8')
+        self.assertEqual([f['name'] for f in self.api.viewer_files()], ['a.csv'])
+
+    def test_files_settings_and_lists(self):
+        import json as _json
+        folder = self.tmp / 'in'
+        folder.mkdir()
+        for name in ('a.pdf', 'b.CSV', '._a.pdf', 'notes.txt'):
+            (folder / name).write_bytes(b'x')
+        self.assertEqual([f['name'] for f in self.api.describe_files([str(folder)])], ['a.pdf', 'b.CSV'])
+        self.assertEqual(self.api.locked_pdfs([str(folder / 'b.CSV')]), [])
+        self.assertTrue(self.api.set_per_account(True))
+        self.assertFalse(self.api.set_per_account(False))
+        self.assertTrue(self.api.use_classic(True))
+        self.assertTrue(self.web.CLASSIC_FILE.exists())
+        self.assertFalse(self.api.use_classic(False))
+        state = self.api.state()
+        self.assertEqual(state['output'], str(self.tmp / 'out'))
+        for value in (state, self.api.problems(), self.api.readers(), self.api.claude_levels()):
+            _json.dumps(value)
+        self.assertTrue(any(r['name'] for r in self.api.readers()))
+        self.dialogs.answers['folder'] = str(self.tmp / 'elsewhere')
+        self.assertEqual(self.api.choose_output(), str(self.tmp / 'elsewhere'))
+        bad = self.tmp / 'bad.zip'
+        bad.write_bytes(b'not a zip')
+        self.assertIn('not a ZIP', self.api.inspect_zip(str(bad))['error'])
+
+    def test_jobs_report_lines_and_errors(self):
+        def work(job, n):
+            job.log('first\nsecond')
+            if n < 0:
+                raise ValueError('negative')
+            return {'n': n}
+        res = self.api._wait(self.api._start(work, 3))
+        self.assertEqual((res['lines'], res['result'], res['error']), (['first', 'second'], {'n': 3}, ''))
+        self.assertEqual(self.api.job_poll('j1', 1)['lines'], ['second'])          # only the new lines
+        res = self.api._wait(self.api._start(work, -1))
+        self.assertEqual(res['error'], 'negative')
+        self.assertTrue(self.api.job_poll('nope')['done'])
+
+    def test_convert_job(self):
+        try:
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            self.skipTest('reportlab not installed')
+        pdf = self.tmp / 'ADCB_Jan2022.pdf'
+        c = canvas.Canvas(str(pdf))
+        c.setFont('Courier', 8)
+        for i, t in enumerate(['Statement of Account',
+                               'Date        Description              Chq/Ref No  Value Date   Debit      Credit      Balance',
+                               '01/01/2022  BALANCE B/F                          01/01/2022   0.00       0.00     10,000.00',
+                               '05/01/2022  INWARD REMITTANCE FROM ACME          05/01/2022   0.00   2,500.00     12,500.00',
+                               '31/01/2022  CLOSING BALANCE                      31/01/2022                       12,500.00']):
+            c.drawString(30, 800 - 12 * i, t)
+        c.save()
+        res = self.api._wait(self.api.convert([str(pdf)], False))
+        self.assertEqual((res['result']['ok'], res['result']['bad']), (1, 0), '\n'.join(res['lines']))
+        self.assertTrue((self.tmp / 'out' / 'ADCB_Jan2022.csv').exists())
+        self.assertEqual(self.api.pdf_info(str(pdf))['pages'], 1)
+        page = self.api.pdf_page(str(pdf), 1, 100)
+        self.assertTrue(page.get('image', '').startswith('data:image/png;base64,') or 'text' in page)
+
+    def test_page_only_calls_methods_that_exist(self):
+        js = (Path(__file__).parent / 'gui_web' / 'app.js').read_text(encoding='utf-8')
+        html = (Path(__file__).parent / 'gui_web' / 'index.html').read_text(encoding='utf-8')
+        called = set(re.findall(r'\bapi\("(\w+)"', js)) | set(re.findall(r'pywebview\.api\.(\w+)\(', js))
+        self.assertGreater(len(called), 40)
+        missing = sorted(name for name in called if not callable(getattr(self.web.Api, name, None)))
+        self.assertEqual(missing, [])
+        self.assertIn('src="app.js"', html)
+        self.assertIn('href="app.css"', html)
+        self.assertNotRegex(html + js, r'https?://(?!github)')           # nothing from the Internet
+
+    def test_start_chooses_window(self):
+        import sys as _sys
+        import updater
+        import BankTools
+        self.assertIn('interface_tk.txt', updater.KEEP)
+        self.assertIn('.web_install_tried', updater.KEEP)
+        self.assertIn('pywebview', (Path(__file__).parent / 'requirements-extra.txt').read_text())
+        calls = []
+        old = (BankTools.CLASSIC_FILE, BankTools.run_classic, BankTools.web_available, _sys.argv)
+        BankTools.CLASSIC_FILE = self.tmp / 'interface_tk.txt'
+        BankTools.run_classic = lambda: calls.append('tk')
+        try:
+            _sys.argv = ['BankTools.py', '--tk']
+            BankTools.main()
+            self.assertEqual(calls, ['tk'])
+            _sys.argv = ['BankTools.py']
+            BankTools.web_available = lambda: False
+            BankTools.WEB_MARKER, old_marker = self.tmp / 'marker', BankTools.WEB_MARKER
+            (self.tmp / 'marker').write_text('1')                  # already tried: nothing installed
+            try:
+                BankTools.main()
+            finally:
+                BankTools.WEB_MARKER = old_marker
+            self.assertEqual(calls, ['tk', 'tk'])
+            BankTools.CLASSIC_FILE.write_text('x')
+            BankTools.web_available = lambda: self.fail('the classic window was chosen')
+            BankTools.main()
+            self.assertEqual(calls, ['tk', 'tk', 'tk'])
+        finally:
+            BankTools.CLASSIC_FILE, BankTools.run_classic, BankTools.web_available, _sys.argv = old
+
+
 if __name__ == '__main__':
     unittest.main()

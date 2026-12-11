@@ -29,7 +29,8 @@ KEEP = {".venv", "output", "cache", "input", "backups", "allowed_words.txt", "__
         "claude_api_key.txt", "claude_model.txt", "claude_level.txt", "custom_readers", "ai_requests",
         "fx_rates", ".dnd_install_tried", "banktools_error.log", "filter_groups.json",
         "banks_status.json", "app_changes", ".git",
-        "library", "library_location.txt", "library_off.txt", "output_mode.txt"}
+        "library", "library_location.txt", "library_off.txt", "output_mode.txt",
+        "interface_tk.txt", ".web_install_tried"}
 REQUIREMENTS = ("requirements.txt", "requirements-pdf.txt", "requirements-extra.txt")
 
 
