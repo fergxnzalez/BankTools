@@ -1,0 +1,24 @@
+# Things that belong to each computer (never in the repository)
+.venv/
+__pycache__/
+output/
+cache/
+input/
+backups/
+library/
+custom_readers/
+ai_requests/
+app_changes/
+fx_rates/
+claude_api_key.txt
+claude_model.txt
+claude_level.txt
+banks_status.json
+filter_groups.json
+library_location.txt
+library_off.txt
+output_mode.txt
+banktools_error.log
+.dnd_install_tried
+*_ANONYMOUS.*
+*.pdf

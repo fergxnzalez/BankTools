@@ -1,0 +1,2 @@
+# Only needed for the "Bank statements -> CSV" tab (reading PDFs)
+pdfplumber==0.11.10

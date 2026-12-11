@@ -1,0 +1,6 @@
+openpyxl==3.1.5
+xlrd==2.0.2
+xlwt==1.3.0
+# Certificates for the secure connection to the Claude API (Banks / Claude tabs)
+certifi>=2024.2.2
+truststore>=0.9.0

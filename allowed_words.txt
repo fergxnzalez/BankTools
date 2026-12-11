@@ -1,0 +1,2 @@
+# Extra words the anonymizer keeps as they are (one per line). Only add words that are NOT sensitive,
+# for example column names of your accounting program. Accents and upper/lower case do not matter.

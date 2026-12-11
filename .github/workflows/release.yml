@@ -1,0 +1,54 @@
+# Publishes a BankTools release when a tag vX.Y.Z is pushed:
+#   1. the tag must match the VERSION file,
+#   2. every automatic test must pass,
+#   3. BankTools_X.Y.Z.zip (+ .sha256) is attached to the release with the notes of CHANGELOG.md.
+# The app (Settings / bottom bar) downloads that ZIP and checks the SHA-256 before installing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libraries
+        run: pip install -r requirements.txt -r requirements-pdf.txt reportlab
+
+      - name: Tag matches VERSION
+        run: test "v$(tr -d '[:space:]' < VERSION)" = "$GITHUB_REF_NAME"
+
+      - name: Automatic tests
+        run: python tests.py
+
+      - name: Package
+        run: |
+          VER=$(tr -d '[:space:]' < VERSION)
+          mkdir dist
+          git archive --format=zip --prefix=BankTools/ -o "dist/BankTools_${VER}.zip" HEAD
+          cd dist && sha256sum "BankTools_${VER}.zip" > "BankTools_${VER}.zip.sha256"
+          python - <<'PY'
+          import re, pathlib
+          ver = pathlib.Path("../VERSION").read_text().strip()
+          text = pathlib.Path("../CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## {re.escape(ver)}\b.*?\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          pathlib.Path("notes.md").write_text((m.group(1).strip() if m else f"BankTools {ver}") + "\n")
+          PY
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(tr -d '[:space:]' < VERSION)
+          gh release create "$GITHUB_REF_NAME" "dist/BankTools_${VER}.zip" "dist/BankTools_${VER}.zip.sha256" \
+            --title "BankTools ${VER}" --notes-file dist/notes.md

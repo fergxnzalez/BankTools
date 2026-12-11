@@ -1,0 +1,439 @@
+"""Library: every converted statement and its CSV, kept in order on this computer.
+
+Folders (real folders, they can also be opened in Finder / Explorer):
+    library/<Bank>/<Account>/<YYYY>/<MM>/<YYYY-MM>__<statement>.csv   rows of that month
+    library/<Bank>/Statements/<YYYY>/<statement>.pdf                   the PDF (once, even with
+                                                                       several accounts / months)
+    library/index.json                                                 what is where
+A statement that covers several months is split: each month folder gets its rows. Converting the
+same PDF again replaces its files (same content = same statement), so nothing is duplicated.
+
+export(): ONE CSV per account for any selection (whole account, a year, some months...), sorted by
+date, in the accounting format (Date,Description,Amount, CRLF, UTF-8): one file per account for Sage.
+100 % local.
+"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import hashlib
+import json
+import re
+import shutil
+from decimal import Decimal
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOCATION_FILE = HERE / "library_location.txt"
+DEFAULT_ROOT = HERE / "library"
+NO_ACCOUNT = "Account not identified"
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+class LibraryError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ location and index
+
+ENABLED_FILE = HERE / "library_off.txt"     # exists = do not store conversions in the Library
+
+
+def enabled() -> bool:
+    """Always on since 2.0: the Library is where every converted statement is kept."""
+    return True
+
+
+def set_enabled(on: bool) -> None:
+    if on:
+        ENABLED_FILE.unlink(missing_ok=True)
+    else:
+        ENABLED_FILE.write_text("Library off", encoding="utf-8")
+
+
+def root() -> Path:
+    try:
+        text = LOCATION_FILE.read_text(encoding="utf-8").strip()
+        if text:
+            return Path(text)
+    except OSError:
+        pass
+    return DEFAULT_ROOT
+
+
+def set_root(new: Path, move=True) -> str:
+    """Uses another folder for the library (e.g. in Documents or a shared drive). With move, the
+    current library is moved there."""
+    old, new = root(), Path(new)
+    if new.resolve() == old.resolve():
+        return "That is already the library folder."
+    if move and (old / "index.json").exists():
+        if (new / "index.json").exists():
+            raise LibraryError("That folder already has a BankTools library. Choose an empty folder.")
+        new.mkdir(parents=True, exist_ok=True)
+        for item in old.iterdir():
+            shutil.move(str(item), str(new / item.name))
+    LOCATION_FILE.write_text(str(new), encoding="utf-8")
+    return f"Library folder: {new}"
+
+
+def load() -> dict:
+    try:
+        data = json.loads((root() / "index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault("entries", [])
+    data.setdefault("assigned", {})       # statement (sha1|bank|account read) -> account chosen by the user
+    return data
+
+
+def save(data: dict) -> None:
+    root().mkdir(parents=True, exist_ok=True)
+    tmp = root() / "index.json.tmp"
+    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(root() / "index.json")
+
+
+def safe_name(text: str) -> str:
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", str(text))
+    return " ".join(text.split()).strip(". ")[:80] or "Unnamed"
+
+
+def sha1(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _date(text: str) -> dt.date:
+    return dt.datetime.strptime(text, "%d/%m/%Y").date()
+
+
+def _page(donde) -> int | None:
+    m = re.search(r"Page\s+(\d+)", str(donde or ""), re.I)
+    return int(m.group(1)) if m else None
+
+
+def _write_rows(path: Path, rows) -> None:
+    from bancos.comun import recortar
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\r\n")
+        w.writerow(["Date", "Description", "Amount"])
+        for r in rows:
+            w.writerow([r["date"], recortar(r["description"]), r["amount"]])
+
+
+def _read_rows(path: Path) -> list[dict]:
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+    return [{"date": r[0], "description": r[1], "amount": r[2]} for r in rows[1:] if len(r) >= 3]
+
+
+# ------------------------------------------------------------------ adding statements
+
+def account_for(digest: str, bank: str, account: str) -> str:
+    """The account a statement belongs to: the one the user chose for it, if any."""
+    return load()["assigned"].get(f"{digest}|{bank}|{account}", account)
+
+
+def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | None = None) -> list[dict]:
+    """Stores the statement (PDF once) and its rows split by month. Returns the new entries."""
+    pdf = Path(pdf)
+    digest = digest or sha1(pdf)
+    read_as = account or NO_ACCOUNT
+    data = load()
+    account = data["assigned"].get(f"{digest}|{bank}|{read_as}", read_as)
+    base = root()
+    # same statement converted again: its previous files are replaced
+    keep, old = [], []
+    for e in data["entries"]:
+        (old if e["sha1"] == digest and e["bank"] == bank and e.get("read_as", e["account"]) == read_as
+         else keep).append(e)
+    for e in old:
+        (base / e["csv"]).unlink(missing_ok=True)
+    marks = {(e["year"], e["month"]): {k: e[k] for k in ("tags", "sage") if e.get(k)} for e in old}
+    data["entries"] = keep
+    movements = [m for m in movements]
+    if not movements:
+        save(data)
+        return []
+    dates = [_date(m.fecha) for m in movements]
+    stored_pdf = next((e["pdf"] for e in data["entries"] if e["sha1"] == digest), None)
+    if stored_pdf is None or not (base / stored_pdf).exists():
+        folder = base / safe_name(bank) / "Statements" / str(max(dates).year)
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / safe_name(pdf.name)
+        if target.exists() and sha1(target) != digest:
+            target = folder / f"{target.stem}_{digest[:6]}{target.suffix}"
+        if not target.exists():
+            shutil.copy2(pdf, target)
+        stored_pdf = target.relative_to(base).as_posix()
+    by_month: dict = {}
+    for m, d in zip(movements, dates):
+        by_month.setdefault((d.year, d.month), []).append(m)
+    new = []
+    stamp = dt.datetime.now().strftime("%d/%m/%Y %H:%M")
+    for (y, mo), movs in sorted(by_month.items()):
+        folder = base / safe_name(bank) / safe_name(account) / f"{y}" / f"{mo:02d}"
+        name = f"{y}-{mo:02d}__{safe_name(pdf.stem)}.csv"
+        rows = [{"date": m.fecha, "description": m.descripcion, "amount": f"{m.importe:.2f}"} for m in movs]
+        _write_rows(folder / name, rows)
+        entry = {"id": f"{digest[:12]}-{safe_name(account)}-{y}-{mo:02d}", "bank": bank, "account": account,
+                 "read_as": read_as, "year": y, "month": mo, "csv": (folder / name).relative_to(base).as_posix(),
+                 "pdf": stored_pdf, "source": pdf.name, "sha1": digest, "rows": len(rows),
+                 "net": f"{sum(m.importe for m in movs):.2f}", "first": min(_date(m.fecha) for m in movs).isoformat(),
+                 "last": max(_date(m.fecha) for m in movs).isoformat(), "pages": [_page(m.donde) for m in movs],
+                 "added": stamp}
+        entry.update(marks.get((y, mo), {}))
+        data["entries"].append(entry)
+        new.append(entry)
+    save(data)
+    return new
+
+
+# ------------------------------------------------------------------ browsing
+
+def entries(text: str = "") -> list[dict]:
+    """All entries; with text, only those whose bank, account or statement name contains it."""
+    text = text.lower().strip()
+    out = load()["entries"]
+    if text:
+        out = [e for e in out if text in f"{e['bank']} {e['account']} {e['source']} {e['year']}-{e['month']:02d} "
+                                          f"{' '.join(e.get('tags', []))}".lower()]
+    return out
+
+
+def month_label(month: int) -> str:
+    return f"{month:02d} {MONTHS[month - 1]}"
+
+
+def tree(group_by: str = "bank", newest_first: bool = True, text: str = "") -> list:
+    """Nested [(label, key, children)] for the window. group_by 'bank' = Bank > Account > Year > Month,
+    'year' = Year > Month > Bank > Account. Leaves: (label, entry, [])."""
+    order = (lambda e: (e["year"], e["month"], e["first"])) if not newest_first else \
+        (lambda e: (-e["year"], -e["month"], e["first"]))
+    items = sorted(entries(text), key=order)
+    if group_by == "tag":
+        items = [dict(e, tag=tag) for e in items for tag in (e.get("tags") or [NO_TAG])]
+        levels = [("tag", str), ("bank", str), ("account", str), ("year", str), ("month", month_label)]
+    elif group_by == "bank":
+        levels = [("bank", str), ("account", str), ("year", str), ("month", month_label)]
+    else:
+        levels = [("year", str), ("month", month_label), ("bank", str), ("account", str)]
+
+    def build(group, depth, path):
+        if depth == len(levels):
+            return [(e["source"], {k: v for k, v in e.items() if k != "tag"}, []) for e in group]
+        field, fmt = levels[depth]
+        keys = []
+        for e in group:
+            if e[field] not in keys:
+                keys.append(e[field])
+        if field in ("bank", "account", "tag"):
+            keys.sort(key=lambda k: (k == NO_TAG, str(k).lower()))
+        return [(fmt(k), dict(path, **{field: k}), build([e for e in group if e[field] == k], depth + 1,
+                                                          dict(path, **{field: k}))) for k in keys]
+    return build(items, 0, {})
+
+
+NO_TAG = "(no tag)"
+
+
+def _matches(e: dict, filters: dict) -> bool:
+    for k, v in filters.items():
+        if k == "tag":
+            if not (v in e.get("tags", []) or (v == NO_TAG and not e.get("tags"))):
+                return False
+        elif e.get(k) != v:
+            return False
+    return True
+
+
+def select(filters: dict) -> list[dict]:
+    """Entries matching {'bank', 'account', 'year', 'month', 'tag'} (missing = any)."""
+    return [e for e in load()["entries"] if _matches(e, filters)]
+
+
+def accounts() -> list[tuple[str, str]]:
+    return sorted({(e["bank"], e["account"]) for e in load()["entries"]}, key=lambda x: (x[0].lower(), x[1].lower()))
+
+
+# ------------------------------------------------------------------ export (one file per account)
+
+def combined_rows(chosen: list[dict]) -> tuple[list[dict], int]:
+    """Rows of the chosen entries (one account), sorted by date (same date: statement order).
+    Also counts rows identical in two different statements (possible overlap)."""
+    base = root()
+    rows = []
+    for e in sorted(chosen, key=lambda e: (e["first"], e["source"])):
+        piece = _read_rows(base / e["csv"])
+        pages = e.get("pages") or [None] * len(piece)
+        for i, r in enumerate(piece):
+            rows.append(dict(r, pdf=str(base / e["pdf"]), page=pages[i] if i < len(pages) else None, sha1=e["sha1"]))
+    rows.sort(key=lambda r: _date(r["date"]))
+    seen, repeated = {}, 0
+    for r in rows:
+        key = (r["date"], r["description"], r["amount"])
+        if key in seen and seen[key] != r["sha1"]:
+            repeated += 1
+        seen.setdefault(key, r["sha1"])
+    return rows, repeated
+
+
+def export(chosen: list[dict], folder: Path) -> list[dict]:
+    """One CSV per account with the chosen entries. Returns [{'file', 'bank', 'account', 'rows',
+    'repeated', 'from', 'to'}]."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    groups: dict = {}
+    for e in chosen:
+        groups.setdefault((e["bank"], e["account"]), []).append(e)
+    out = []
+    for (bank, account), group in sorted(groups.items()):
+        rows, repeated = combined_rows(group)
+        if not rows:
+            continue
+        start, end = _date(rows[0]["date"]), _date(rows[-1]["date"])
+        period = f"{start:%Y-%m}" if f"{start:%Y-%m}" == f"{end:%Y-%m}" else f"{start:%Y-%m}_to_{end:%Y-%m}"
+        target = folder / f"{safe_name(bank)}_{safe_name(account)}_{period}.csv"
+        _write_rows(target, rows)
+        _remember_pages(target, rows)
+        out.append({"file": target, "bank": bank, "account": account, "rows": len(rows), "repeated": repeated,
+                    "from": start, "to": end, "net": sum(Decimal(r["amount"]) for r in rows)})
+    return out
+
+
+def _remember_pages(csv_path: Path, rows) -> None:
+    """So the Viewer can open the right PDF and page for every row of an exported file."""
+    try:
+        import bank_registry
+        bank_registry.remember_rows(csv_path.resolve(), [(r["pdf"], r["page"]) for r in rows])
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------------ organizing
+
+def rename_account(bank: str, account: str, new: str, only: list[dict] | None = None) -> int:
+    """Renames an account (or moves some of its entries to another account: they are joined).
+    Future conversions of the same statements keep the new name."""
+    new = " ".join(str(new).split())
+    if not new:
+        raise LibraryError("Write the account name.")
+    data = load()
+    base = root()
+    ids = {e["id"] for e in only} if only is not None else None
+    moved = 0
+    for e in data["entries"]:
+        if e["bank"] != bank or e["account"] != account or (ids is not None and e["id"] not in ids):
+            continue
+        source = base / e["csv"]
+        target = base / safe_name(bank) / safe_name(new) / str(e["year"]) / f"{e['month']:02d}" / source.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.exists():
+            shutil.move(str(source), str(target))
+        e["csv"] = target.relative_to(base).as_posix()
+        e["account"] = new
+        e["id"] = f"{e['sha1'][:12]}-{safe_name(new)}-{e['year']}-{e['month']:02d}"
+        data["assigned"][f"{e['sha1']}|{bank}|{e.get('read_as', account)}"] = new
+        moved += 1
+    save(data)
+    _clean_empty(base)
+    return moved
+
+
+def missing_months(chosen: list[dict]) -> list[str]:
+    """Months with no statement between the first and the last month of these entries (one account)."""
+    have = {(e["year"], e["month"]) for e in chosen}
+    if not have:
+        return []
+    (y, m), end = min(have), max(have)
+    out = []
+    while (y, m) < end:
+        if (y, m) not in have:
+            out.append(f"{y}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def all_tags() -> list[str]:
+    return sorted({t for e in load()["entries"] for t in e.get("tags", [])}, key=str.lower)
+
+
+def set_tags(chosen: list[dict], tags, mode: str = "add") -> int:
+    """mode 'add' (keep the others), 'remove', or 'set' (only these)."""
+    tags = [" ".join(str(t).split()) for t in tags]
+    tags = [t for t in dict.fromkeys(tags) if t and t != NO_TAG]
+    ids = {e["id"] for e in chosen}
+    data = load()
+    n = 0
+    for e in data["entries"]:
+        if e["id"] not in ids:
+            continue
+        now = e.get("tags", [])
+        if mode == "set":
+            now = list(tags)
+        elif mode == "remove":
+            now = [t for t in now if t not in tags]
+        else:
+            now = now + [t for t in tags if t not in now]
+        if now:
+            e["tags"] = now
+        else:
+            e.pop("tags", None)
+        n += 1
+    save(data)
+    return n
+
+
+def set_sage(chosen: list[dict], imported: bool) -> int:
+    """Marks month files as imported in Sage (with today's date) or not."""
+    ids = {e["id"] for e in chosen}
+    data = load()
+    today = dt.date.today().strftime("%d/%m/%Y")
+    n = 0
+    for e in data["entries"]:
+        if e["id"] in ids:
+            if imported:
+                e["sage"] = today
+            else:
+                e.pop("sage", None)
+            n += 1
+    save(data)
+    return n
+
+
+def remove(chosen: list[dict]) -> int:
+    """Removes entries (their CSV); a PDF is deleted when no entry uses it any more."""
+    data = load()
+    base = root()
+    ids = {e["id"] for e in chosen}
+    gone = [e for e in data["entries"] if e["id"] in ids]
+    data["entries"] = [e for e in data["entries"] if e["id"] not in ids]
+    for e in gone:
+        (base / e["csv"]).unlink(missing_ok=True)
+        if not any(x["pdf"] == e["pdf"] for x in data["entries"]):
+            (base / e["pdf"]).unlink(missing_ok=True)
+    save(data)
+    _clean_empty(base)
+    return len(gone)
+
+
+def _clean_empty(base: Path) -> None:
+    for folder in sorted((p for p in base.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+        try:
+            folder.rmdir()          # only if empty
+        except OSError:
+            pass
+
+
+def summary() -> str:
+    data = load()["entries"]
+    if not data:
+        return "Empty: convert statements and they are stored here."
+    n_accounts = len({(e["bank"], e["account"]) for e in data})
+    n_statements = len({e["sha1"] for e in data})
+    return f"{n_statements} statement(s), {n_accounts} account(s), {sum(e['rows'] for e in data)} rows"

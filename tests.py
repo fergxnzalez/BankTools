@@ -1,0 +1,1440 @@
+"""Automatic checks. Run:  py tests.py   (or .venv\\Scripts\\python tests.py)"""
+import datetime as dt
+import tempfile
+import unittest
+from decimal import Decimal as D
+from pathlib import Path
+
+import balances
+from balances import calculate, export_excel, number, parse_rows, read_excel
+
+import bank_registry  # noqa: E402
+bank_registry.STATUS_FILE = Path(tempfile.mkdtemp()) / 'banks_status.json'   # never the real one
+import library  # noqa: E402
+_LIB_TMP = Path(tempfile.mkdtemp())
+library.DEFAULT_ROOT, library.LOCATION_FILE = _LIB_TMP / 'library', _LIB_TMP / 'library_location.txt'
+library.ENABLED_FILE = _LIB_TMP / 'library_off.txt'
+
+OPTIONS = dict(annual=True, quarter=True, quarter_mode='all', closing=True, accounts=True, detail=True)
+
+
+def records(rows, header=('Bank', 'Account', 'Currency', 'Date', 'Balance')):
+    return parse_rows([list(header)] + rows)
+
+
+class CalculationTests(unittest.TestCase):
+    def test_same_day_and_leap_year(self):
+        data = records([['B', '001', 'EUR', '01/01/2024', 100], ['B', '001', 'EUR', '01/07/2024', 1000],
+                        ['B', '001', 'EUR', '01/07/2024', 200]])
+        result = calculate(data, 2024, OPTIONS)
+        row = result['By account'][1]
+        self.assertEqual(row[3], (D(100) * 182 + D(200) * 184) / 366)
+        self.assertEqual(row[4:8], [100, 100, 200, 200])
+        self.assertEqual(sum(r[6] for r in result['Balance periods'][1:]), 366)
+
+    def test_spanish_headers_still_work(self):
+        data = records([['B', '1', 'EUR', '01/01/2022', 50]], ('Banco', 'Cuenta', 'Moneda', 'Fecha', 'Saldo'))
+        self.assertEqual(data[0]['balance'], 50)
+
+    def test_missing_opening(self):
+        with self.assertRaisesRegex(ValueError, 'missing the balance'):
+            calculate(records([['B', '001', 'EUR', '02/01/2022', 100]]), 2022, OPTIONS)
+
+    def test_prior_balance_and_negative(self):
+        r = calculate(records([['B', '1', 'EUR', '31/12/2021', -100]]), 2022, OPTIONS)
+        self.assertEqual(r['Summary'][1][1], -100)
+
+    def test_currencies_summed_never_mixed(self):
+        data = records([['B', '1', 'AED', '01/01/2022', 100], ['B', '2', 'AED', '01/01/2022', 250],
+                        ['B', '3', 'USD', '01/01/2022', 1000]])
+        r = calculate(data, 2022, OPTIONS)
+        self.assertEqual([row[:2] for row in r['Summary'][1:]], [['AED', 350], ['USD', 1000]])
+
+    def test_only_last_quarter(self):
+        data = records([['B', '1', 'EUR', '01/01/2022', 100], ['B', '1', 'EUR', '01/11/2022', 400]])
+        r = calculate(data, 2022, dict(OPTIONS, quarter_mode='last'))
+        head = r['By account'][0]
+        self.assertEqual(head, ['Bank', 'Account', 'Currency', 'Annual average balance', 'Average balance Q4',
+                                'Opening balance', 'Closing balance'])
+        self.assertEqual(r['By account'][1][4], (D(100) * 31 + D(400) * 61) / 92)
+        self.assertIn(['Quarters', 'Only the last quarter (Q4)'], r['Criteria'])
+
+    def test_small_output(self):
+        opts = dict(annual=True, quarter=False, closing=False, accounts=False, detail=False)
+        r = calculate(records([['B', '1', 'EUR', '01/01/2022', 100]]), 2022, opts)
+        self.assertEqual(set(r), {'Summary', 'Criteria'})
+        self.assertEqual(r['Summary'][1], ['EUR', 100])
+
+    def test_numbers_and_rates(self):
+        self.assertEqual(number('1.234,56'), D('1234.56'))
+        self.assertEqual(number('1,234.56'), D('1234.56'))
+        with self.assertRaises(ValueError):
+            number(None)
+        with self.assertRaises(ValueError):
+            number('NaN')
+
+    def test_excel_roundtrip_xlsx(self):
+        table = {'Data': [['Bank', 'Account', 'Currency', 'Date', 'Balance'],
+                          ['B', '001234', 'EUR', dt.date(2022, 1, 1), D('10.25')]]}
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / 'test.xlsx'
+            export_excel(p, table)
+            r = parse_rows(read_excel(p)['Data'])
+            self.assertEqual(r[0]['account'], '001234')
+            self.assertEqual(r[0]['balance'], D('10.25'))
+            self.assertEqual(r[0]['date'], dt.date(2022, 1, 1))
+
+    def test_excel_roundtrip_xls(self):
+        try:
+            import xlrd, xlwt  # noqa: F401
+        except ImportError:
+            self.skipTest('xlrd/xlwt not installed')
+        table = {'Data': [['Bank', 'Account', 'Currency', 'Date', 'Balance'],
+                          ['B', '001234', 'EUR', dt.date(2022, 1, 1), D('10.25')]]}
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / 'test.xls'
+            export_excel(p, table)
+            r = parse_rows(read_excel(p)['Data'])
+            self.assertEqual((r[0]['account'], r[0]['balance'], r[0]['date']),
+                             ('001234', D('10.25'), dt.date(2022, 1, 1)))
+
+    def test_html_disguised_as_xls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = Path(folder) / 'export.xls'
+            p.write_text('<table><tr><td>Bank</td><td>Account</td><td>Currency</td><td>Date</td>'
+                         '<td>Balance</td></tr><tr><td>B</td><td>01</td><td>EUR</td><td>01/01/2022</td>'
+                         '<td>1.234,56</td></tr></table>', encoding='utf-8')
+            r = parse_rows(next(iter(read_excel(p).values())))
+            self.assertEqual(r[0]['balance'], D('1234.56'))
+
+
+def ledger_rows(closing='1300', middle_balance=1100):
+    """Accounting program export layout (same shape as the real file)."""
+    d = dt.datetime
+    return [[None] * 4] * 8 + [
+        ['Bank Account', 'Debit', 'Credit', 'Balance'], ['Date', None, None, None],
+        ['ADCB - 12345678901234 USD', None, None, None],
+        ['Opening Balance as at: 01/01/2022', 1000.0, None, None],
+        [d(2022, 3, 1), None, 100.0, 900.0],
+        [d(2022, 7, 1), 200.0, None, middle_balance],
+        [d(2022, 10, 1), 200.0, None, 1300.0],
+        ['Closing Balance as at: 31/12/2022', float(closing), None, None],
+        ['Movement for the period', 300.0, None, None],
+        ['SC PRIORITY - 01234567890 EUR CALL', None, None, None],
+        ['Opening Balance as at: 01/01/2022', None, 50.0, None],     # credit side = negative
+        [d(2022, 7, 1), 150.0, None, 100.0],
+        ['Closing Balance as at: 31/12/2022', 100.0, None, None]]
+
+
+class LedgerTests(unittest.TestCase):
+    def test_accounting_export(self):
+        import balances
+        recs = parse_rows(ledger_rows())
+        self.assertEqual(balances.last_warnings, [])
+        usd = [(r['date'], r['balance']) for r in recs if r['currency'] == 'USD']
+        self.assertEqual(usd[0], (dt.date(2022, 1, 1), 1000))
+        self.assertEqual(usd[-1], (dt.date(2022, 10, 1), 1300))
+        eur = [r for r in recs if r['currency'] == 'EUR']
+        self.assertEqual((eur[0]['bank'], eur[0]['account'], eur[0]['balance']),
+                         ('SC PRIORITY', '01234567890 CALL', -50))
+        r = calculate(recs, 2022, OPTIONS)
+        usd_row = next(x for x in r['By account'] if x[2] == 'USD')
+        self.assertEqual(usd_row[3], (D(1000) * 59 + D(900) * 122 + D(1100) * 92 + D(1300) * 92) / 365)
+
+    def test_accounting_export_errors(self):
+        with self.assertRaisesRegex(ValueError, 'do not add up'):
+            parse_rows(ledger_rows(middle_balance=1150))
+        with self.assertRaisesRegex(ValueError, 'closing balance'):
+            parse_rows(ledger_rows(closing='1299'))
+
+    def test_repeated_account_warning(self):
+        import balances
+        rows = ledger_rows()
+        parse_rows(rows + rows[10:17])
+        self.assertEqual(len(balances.last_warnings), 1)
+
+
+class CbuaeRatesTests(unittest.TestCase):
+    def test_included_rates(self):
+        import cbuae_rates as cb
+        rates = cb.load()
+        days = sorted(rates['CBUAE'])
+        self.assertEqual((days[0], days[-1], len(days)), ('2018-04-18', '2026-11-12', 2230))
+        self.assertEqual(rates['CBUAE']['2026-11-11']['EUR'], '4.075574')     # CBUAE table of that day
+        ecb = sorted(rates['ECB'])
+        self.assertEqual((ecb[0], ecb[-1], len(ecb)), ('1999-01-04', '2026-11-12', 7135))
+        self.assertEqual(cb.currencies(rates), ['AED', 'EUR', 'USD'])
+        # USD: ECB. Saturday 2018-04-21 -> Friday 20/04 publication (1.2309 USD per EUR)
+        self.assertEqual(cb.eur_factor(rates, 'USD', dt.date(2018, 4, 21)),
+                         (1 / D('1.2309'), dt.date(2018, 4, 20), 'ECB'))
+        # 01/01/2022 (holiday) -> 31/12/2021 = 1.1326: 100 USD = 88.29 EUR
+        f, used, src = cb.eur_factor(rates, 'USD', dt.date(2022, 1, 1))
+        self.assertEqual((round(100 * f, 2), used), (D('88.29'), dt.date(2021, 12, 31)))
+        self.assertEqual(cb.eur_factor(rates, 'AED', dt.date(2026, 11, 12))[:3:2], (1 / D('4.07467'), 'CBUAE'))
+        self.assertEqual(cb.eur_factor(rates, 'EUR', dt.date(2030, 1, 1)), (1, None, ''))
+        self.assertIn('ECB', cb.coverage(rates))
+
+    def test_clear_errors(self):
+        import cbuae_rates as cb
+        rates = cb.load()
+        with self.assertRaisesRegex(cb.RatesError, 'no official rates for GBP'):
+            cb.eur_factor(rates, 'GBP', dt.date(2022, 1, 5))
+        with self.assertRaisesRegex(cb.RatesError, 'No CBUAE rate for 2018-01-02'):
+            cb.eur_factor(rates, 'AED', dt.date(2018, 1, 2))
+        with self.assertRaisesRegex(cb.RatesError, 'No ECB USD rate for 2030-01-02'):
+            cb.eur_factor(rates, 'USD', dt.date(2030, 1, 2))
+
+    def test_weekend_uses_previous_publication(self):
+        import cbuae_rates as cb
+        rates = {'CBUAE': {'2022-01-07': {'EUR': '4.1'}}, 'ECB': {'2022-01-07': '1.25'}}
+        self.assertEqual(cb.eur_factor(rates, 'USD', dt.date(2022, 1, 9)), (D('0.8'), dt.date(2022, 1, 7), 'ECB'))
+        self.assertEqual(cb.eur_factor(rates, 'AED', dt.date(2022, 1, 9)),
+                         (1 / D('4.1'), dt.date(2022, 1, 7), 'CBUAE'))
+
+
+class EurSheetTests(unittest.TestCase):
+    def test_by_account_eur_uses_movement_date_rates(self):
+        from balances import movement_dates
+        data = records([['B', '1', 'USD', '31/12/2021', 100], ['B', '1', 'USD', '01/07/2022', 300],
+                        ['B', '2', 'EUR', '01/01/2022', 50]])
+        factors = {dt.date(2021, 12, 31): D('0.9'), dt.date(2022, 7, 1): D('0.8'), dt.date(2022, 12, 31): D('0.85')}
+        self.assertEqual(movement_dates(data, 2022), {dt.date(2021, 12, 31), dt.date(2022, 7, 1), dt.date(2022, 1, 1)})
+
+        def eur(currency, day):
+            return (D(1), None, '') if currency == 'EUR' else (factors[day], day, 'ECB')
+        r = calculate(data, 2022, OPTIONS, eur=eur)
+        self.assertEqual(list(r), ['Summary', 'Summary (EUR)', 'By account', 'By account (EUR)', 'Balance periods',
+                                   'Criteria'])
+        usd = next(x for x in r['By account (EUR)'][1:] if x[2] == 'USD')
+        self.assertEqual(usd[3], (D(100) * D('0.9') * 181 + D(300) * D('0.8') * 184) / 365)   # annual EUR
+        # opening: rate of its movement date; closing: rate of 31 December of the year
+        self.assertEqual(usd[-2:], [D(100) * D('0.9'), D(300) * D('0.85')])
+        self.assertEqual(r['By account (EUR)'][0][3], 'Annual average balance (EUR)')
+        eur_row = next(x for x in r['By account (EUR)'][1:] if x[2] == 'EUR')
+        self.assertEqual(eur_row[3:], next(x for x in r['By account'][1:] if x[2] == 'EUR')[3:])
+        # Summary (EUR): same shape as Summary, EUR values by currency + total
+        s = r['Summary (EUR)']
+        self.assertEqual(s[0], ['Currency'] + [h + ' (EUR)' for h in r['Summary'][0][1:]])
+        self.assertEqual([x[0] for x in s[1:]], [x[0] for x in r['Summary'][1:]] + ['Total (EUR)'])
+        self.assertEqual(next(x for x in s if x[0] == 'USD')[1:], usd[3:])
+        self.assertEqual(next(x for x in s if x[0] == 'EUR')[1:], eur_row[3:])
+        self.assertEqual(s[-1][1:], [a + b for a, b in zip(usd[3:], eur_row[3:])])
+        self.assertEqual(r['Balance periods'][0][-6:], ['Movement date', 'Rate source', 'Rate publication used',
+                                                         'EUR per unit', 'Balance EUR', 'Balance x days EUR'])
+
+
+class ClosingBalanceDecemberTests(unittest.TestCase):
+    def test_closing_uses_31_december_rate(self):
+        import cbuae_rates as cb
+        table = cb.load()
+        data = records([['B', '1', 'USD', '01/01/2022', 500], ['B', '1', 'USD', '01/07/2022', 1000],
+                        ['B', '2', 'USD', '01/01/2022', 200],
+                        ['B', '3', 'AED', '01/01/2022', 3919.005], ['B', '4', 'EUR', '01/01/2022', 50]])
+        r = calculate(data, 2022, OPTIONS, eur=lambda c, d: cb.eur_factor(table, c, d))
+        by = {x[1]: x for x in r['By account (EUR)'][1:]}
+        # 31/12/2022 is a Saturday -> ECB 30/12/2022 = 1.0666; the movement (01/07/2022, 1.0425) is NOT used
+        self.assertEqual(round(by['1'][-1], 2), D('937.56'))
+        self.assertEqual(round(by['2'][-1], 2), D('187.51'))
+        self.assertEqual(round(by['3'][-1], 2), D('1000.00'))        # CBUAE 30/12/2022 = 3.919005
+        self.assertEqual(by['4'][-1], 50)
+        summary = {x[0]: x for x in r['Summary (EUR)'][1:]}
+        self.assertEqual(summary['USD'][-1], by['1'][-1] + by['2'][-1])
+        self.assertEqual(summary['Total (EUR)'][-1], by['1'][-1] + by['2'][-1] + by['3'][-1] + 50)
+        crit = dict((row[0], row[1]) for row in r['Criteria'] if len(row) > 1)
+        self.assertIn('ECB 30/12/2022', crit['Closing rate USD'])
+        self.assertIn('CBUAE 30/12/2022', crit['Closing rate AED'])
+
+
+class EurZeroBalanceTests(unittest.TestCase):
+    def test_zero_balance_account_needs_no_rate(self):
+        import cbuae_rates as cb
+        table = cb.load()
+        data = records([['B', '1', 'GBP', '01/01/2022', 0], ['B', '2', 'USD', '01/01/2022', 100]])
+        r = calculate(data, 2022, OPTIONS, eur=lambda c, d: cb.eur_factor(table, c, d))
+        gbp = next(x for x in r['By account (EUR)'][1:] if x[2] == 'GBP')
+        self.assertEqual(gbp[3:], [0] * (len(gbp) - 3))
+        bad = records([['B', '1', 'GBP', '01/01/2022', 5]])
+        with self.assertRaisesRegex(cb.RatesError, 'GBP'):
+            calculate(bad, 2022, OPTIONS, eur=lambda c, d: cb.eur_factor(table, c, d))
+
+
+class LongLedgerAndFilterTests(unittest.TestCase):
+    """Longer accounting export (HTML saved as .xls): text dates, Description, Reference, Transaction Type,
+    Account / Customer / Supplier; opening/closing amounts in the 1st column after the label."""
+    ROWS = [
+        ['Bank Account Date', 'Amount', 'Description', 'Reference', 'Transaction Type',
+         'Account / Customer / Supplier', 'Debit', 'Credit', 'Balance'],
+        ['ADCB - 12345678901234 USD', None, None, None, None, None, None, None, None],
+        ['Opening Balance as at: 01/01/2022', '1000.00', None, None, None, None, None, None, None],
+        ['03/01/2022', None, 'TRANSFER', 'R-1', 'Account Payment', 'Acme Trading LLC', None, '200.00', '800.00'],
+        ['15/04/2022', None, 'INTEREST', 'R-2', 'Account Receipt', 'ADCB 884027 - Interest income', '10.00',
+         None, '810.00'],
+        ['Closing Balance as at: 31/12/2022', '810.00', None, None, None, None, None, None, None],
+        ['Net Change for the period', None, '190.00', None, None, None, None, None, None],
+        ['CITIGOLD - 9876543210 AED', None, None, None, None, None, None, None, None],
+        ['Opening Balance as at: 01/01/2022', '500', None, None, None, None, None, None, None],
+        ['01/01/2022', None, 'PAYMENT', 'R-3', 'Account Receipt', 'ACME trading llc', '100', None, '600'],
+        ['Closing Balance as at: 31/12/2022', '600', None, None, None, None, None, None, None],
+    ]
+
+    def test_reader_and_filters(self):
+        import cbuae_rates as cb
+        records = parse_rows(self.ROWS)
+        moves = [r for r in records if 'move' in r]
+        self.assertEqual(len(records), 5)
+        self.assertEqual(moves[0]['move']['party'], 'Acme Trading LLC')
+        self.assertEqual((moves[0]['move']['credit'], moves[0]['balance']), (D('200.00'), D('800.00')))
+        table = cb.load()
+        sheets = calculate(records, 2022, OPTIONS, eur=lambda c, d: cb.eur_factor(table, c, d))
+        balances.add_filter_sheets(sheets, records, 2022, ['acme', 'interest', 'zzz', '  '],
+                                   lambda c, d: cb.eur_factor(table, c, d))
+        self.assertEqual(list(sheets)[-4:], ['Filter acme', 'Filter interest', 'Filter zzz', 'Criteria'])
+        acme = sheets['Filter acme']
+        head = acme[0]
+        self.assertEqual(head[-5:], ['Rate source', 'Rate publication used', 'EUR per unit', 'Debit EUR',
+                                     'Credit EUR'])
+        self.assertEqual(len(acme), 4)                       # header + 2 transactions + total
+        usd = dict(zip(head, acme[1]))
+        self.assertEqual((usd['Rate source'], usd['Rate publication used']), ('ECB', dt.date(2022, 1, 3)))
+        self.assertEqual(usd['Credit EUR'], D('200.00') * cb.eur_factor(table, 'USD', dt.date(2022, 1, 3))[0])
+        aed = dict(zip(head, acme[2]))                       # 01/01/2022 holiday -> CBUAE 31/12/2021
+        self.assertEqual((aed['Rate source'], aed['Rate publication used']), ('CBUAE', dt.date(2021, 12, 31)))
+        self.assertEqual(acme[3][0], 'Total (EUR)')
+        self.assertEqual(acme[3][-2:], [aed['Debit EUR'], usd['Credit EUR']])
+        self.assertIn('No transactions', sheets['Filter zzz'][1][0])
+        self.assertTrue(any(r[0] == 'Sheet "Filter acme"' for r in sheets['Criteria']))
+
+    def test_groups(self):
+        import cbuae_rates as cb
+        records = parse_rows(self.ROWS)
+        table = cb.load()
+        eur = lambda c, d: cb.eur_factor(table, c, d)  # noqa: E731
+        groups = [{'name': 'Clients: A/B', 'filters': ['acme', ' ', 'ACME', 'interest']},
+                  {'name': '', 'filters': ['zzz', 'trading']},
+                  {'name': 'Empty group', 'filters': ['', '  ']},
+                  {'name': 'Summary', 'filters': ['acme']}]
+        sheets = calculate(records, 2022, OPTIONS, eur=eur)
+        balances.add_filter_sheets(sheets, records, 2022, groups, eur)
+        self.assertEqual(list(sheets)[-4:], ['Clients A B', 'Group 2', 'Summary (2)', 'Criteria'])
+        rows = sheets['Clients A B']
+        col = rows[0].index('Matched filter')
+        self.assertEqual([r[col] for r in rows[1:-1]], ['acme', 'interest', 'acme'])   # file order, OR
+        self.assertEqual([r[3] for r in rows[1:-1]],
+                         [dt.date(2022, 1, 3), dt.date(2022, 4, 15), dt.date(2022, 1, 1)])
+        self.assertEqual(rows[-1][0], 'Total (EUR)')
+        self.assertEqual(len(sheets['Group 2']), 4)                                       # 2 Acme rows + total
+        self.assertIn('"acme" OR "interest"', str(sheets['Criteria']))
+
+    def test_running_balance_still_checked(self):
+        bad = [list(r) for r in self.ROWS]
+        bad[3][8] = '700.00'
+        with self.assertRaisesRegex(ValueError, 'do not add up'):
+            parse_rows(bad)
+
+    def test_filters_need_the_column(self):
+        data = records([['B', '1', 'USD', '01/01/2022', 1]])
+        self.assertEqual(balances.filter_sheets(data, 2022, [], None), {})
+        with self.assertRaisesRegex(ValueError, 'Account / Customer / Supplier'):
+            balances.filter_sheets(data, 2022, ['x'], None)
+
+    def test_sheet_names_valid_and_unique(self):
+        name = balances.sheet_name('a/b:c*' + 'x' * 40, ['Filter a b c'])
+        self.assertLessEqual(len(name), 31)
+        self.assertFalse(set('[]:*?/\\') & set(name))
+        self.assertEqual(balances.sheet_name('Summary', ['Filter summary']), 'Filter Summary (2)')
+        self.assertEqual(balances.sheet_name(' ', [], prefix=''), 'Filter')
+
+
+class ApiKeyTests(unittest.TestCase):
+    GOOD = 'sk-ant-api03-' + 'A' * 80 + '-' + 'B' * 10 + 'AA'
+
+    def test_clean_key(self):
+        import claude_reader as cr
+        for pasted in [self.GOOD, f'  {self.GOOD}\n', f'"{self.GOOD}"', '\ufeff' + self.GOOD,
+                       f'ANTHROPIC_API_KEY={self.GOOD}', self.GOOD[:40] + '\n' + self.GOOD[40:]]:
+            self.assertEqual(cr.clean_key(pasted), self.GOOD)
+
+    def test_key_problems(self):
+        import claude_reader as cr
+        self.assertEqual(cr.key_problem(self.GOOD), '')
+        self.assertIn('subscription', cr.key_problem('sk-ant-oat01-' + 'x' * 90))
+        self.assertIn('Admin', cr.key_problem('sk-ant-admin01-' + 'x' * 90))
+        self.assertIn('incomplete', cr.key_problem('sk-ant-api03-abc'))
+        self.assertIn('does not look', cr.key_problem('hello'))
+
+    def test_401_explained(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        import claude_reader as cr
+        body = io.BytesIO(b'{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
+        err = urllib.error.HTTPError(cr.API + '/models', 401, 'Unauthorized', {}, body)
+        err2 = urllib.error.HTTPError(cr.API + '/models', 401, 'Unauthorized', {}, io.BytesIO(body.getvalue()))
+        with mock.patch('urllib.request.urlopen', side_effect=[err, err2]):
+            with self.assertRaisesRegex(cr.ClaudeError, r'\.\.\.BBAA was rejected \(401: invalid x-api-key\)'):
+                cr.test_key(self.GOOD.replace('BAA', 'BBAA'))
+
+
+class ApiKeyBearerTests(unittest.TestCase):
+    def test_second_way_of_sending_the_key(self):
+        import io
+        import json
+        import urllib.error
+        from unittest import mock
+        import claude_reader as cr
+        seen = []
+
+        class Ok(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake(req, timeout=None, context=None):
+            seen.append({k.lower(): v for k, v in req.header_items()})
+            if 'x-api-key' in seen[-1]:
+                raise urllib.error.HTTPError(req.full_url, 401, 'Unauthorized', {}, io.BytesIO(b'{}'))
+            return Ok(json.dumps({'data': []}).encode())
+        key = 'sk-ant-usr-' + 'k' * 90
+        with mock.patch('urllib.request.urlopen', side_effect=fake):
+            self.assertIn('works', cr.test_key(key))
+        self.assertEqual(seen[1]['authorization'], 'Bearer ' + key)
+        self.assertNotIn('x-api-key', seen[1])
+
+
+class AnonymizedDatesTests(unittest.TestCase):
+    def test_day_month_without_year_stays_a_valid_date(self):
+        from anonymize import Anonymizer
+        import re
+        for _ in range(30):
+            a = Anonymizer()
+            for line in ('13 Dec CREDIT CARD PAYMENT 953.10', '  8 Dec B/F BALANCE 52,557.23',
+                         'Dec 31, 2021 payment', '31-DEC SALARY', '4 Mayfair Street'):
+                out = a.text(line)
+                self.assertEqual(len(out), len(line))                      # layout kept
+                m = re.search(r'(\d{1,2})[ -](Dec|DEC)\b|Dec (\d{1,2})', out)
+                if m:
+                    self.assertLessEqual(int(m.group(1) or m.group(3)), 28, out)
+            self.assertNotIn('Mayfair', a.text('4 Mayfair Street'))
+
+
+class BalanceCheckTests(unittest.TestCase):
+    def test_rows_without_balance_are_still_checked(self):
+        from bancos.comun import Extracto, Movimiento, comprobar
+        ext = Extracto(banco='X', saldo_inicial=D(100), saldo_final=D(150))
+        ext.movimientos = [Movimiento('01/01/2022', 'A', D(-20), None, 'r1'),
+                           Movimiento('02/01/2022', 'B', D(70), None, 'r2')]
+        self.assertEqual(comprobar(ext), [])
+        ext.movimientos[0].importe = D(20)                 # wrong sign -> closing does not match
+        self.assertTrue(any('closing balance' in e for e in comprobar(ext)))
+        ext.movimientos[1].saldo = D(190)                  # running balance shown again: checked from there
+        self.assertEqual([e for e in comprobar(ext) if 'r2' in e], [])
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        import library
+        self.lib = library
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (library.DEFAULT_ROOT, library.LOCATION_FILE)
+        library.DEFAULT_ROOT = Path(self.tmp.name) / 'library'
+        library.LOCATION_FILE = Path(self.tmp.name) / 'loc.txt'
+
+    def tearDown(self):
+        self.lib.DEFAULT_ROOT, self.lib.LOCATION_FILE = self.old
+        self.tmp.cleanup()
+
+    def pdf(self, name, content):
+        p = Path(self.tmp.name) / name
+        p.write_bytes(content)
+        return p
+
+    @staticmethod
+    def moves(*rows):
+        from bancos.comun import Movimiento
+        return [Movimiento(d, desc, D(a), None, f'Page {n}, line 1') for n, (d, desc, a) in enumerate(rows, 1)]
+
+    def test_split_by_month_replace_and_export(self):
+        lib = self.lib
+        jan = self.pdf('Jan.pdf', b'%PDF jan')
+        feb = self.pdf('Feb.pdf', b'%PDF feb')
+        new = lib.add_statement('HSBC', 'HKD Savings', self.moves(('28/12/2021', 'A', '-1.00'),
+                                                                  ('05/01/2022', 'B', '2.00')), jan)
+        self.assertEqual([(e['year'], e['month'], e['rows']) for e in new], [(2021, 12, 1), (2022, 1, 1)])
+        root = lib.root()
+        self.assertTrue((root / 'HSBC' / 'HKD Savings' / '2021' / '12' / '2021-12__Jan.csv').exists())
+        self.assertTrue((root / 'HSBC' / 'Statements' / '2022' / 'Jan.pdf').exists())
+        lib.add_statement('HSBC', 'HKD Savings', self.moves(('05/01/2022', 'B', '2.00'),
+                                                            ('03/02/2022', 'C', '-3.50')), feb)
+        lib.add_statement('HSBC', 'HKD Savings', self.moves(('28/12/2021', 'A', '-1.00'),
+                                                            ('05/01/2022', 'B', '2.00')), jan)   # again
+        self.assertEqual(len(lib.entries()), 4)
+        [(label, key, years)] = lib.tree('bank', newest_first=False)
+        self.assertEqual(label, 'HSBC')
+        self.assertEqual([y[0] for y in years[0][2]], ['2021', '2022'])
+        self.assertEqual([m[0] for m in years[0][2][1][2]], ['01 Jan', '02 Feb'])
+        out = Path(self.tmp.name) / 'sage'
+        [res] = lib.export(lib.select({'bank': 'HSBC', 'account': 'HKD Savings'}), out)
+        self.assertEqual(res['file'].name, 'HSBC_HKD Savings_2021-12_to_2022-02.csv')
+        self.assertEqual(res['file'].read_bytes(), b'Date,Description,Amount\r\n28/12/2021,A,-1.00\r\n'
+                         b'05/01/2022,B,2.00\r\n05/01/2022,B,2.00\r\n03/02/2022,C,-3.50\r\n')
+        self.assertEqual(res['repeated'], 1)         # B is in both statements
+        [res] = lib.export(lib.select({'bank': 'HSBC', 'year': 2022, 'month': 2}), out)
+        self.assertEqual((res['rows'], res['file'].name), (1, 'HSBC_HKD Savings_2022-02.csv'))
+
+    def test_rename_remove_and_assignment_kept(self):
+        lib = self.lib
+        jan = self.pdf('Jan.pdf', b'%PDF jan')
+        lib.add_statement('ADCB', '', self.moves(('05/01/2022', 'B', '2.00')), jan)
+        self.assertEqual(lib.accounts(), [('ADCB', lib.NO_ACCOUNT)])
+        self.assertEqual(lib.rename_account('ADCB', lib.NO_ACCOUNT, 'Current 1234'), 1)
+        lib.add_statement('ADCB', '', self.moves(('05/01/2022', 'B', '2.00')), jan)      # converted again
+        self.assertEqual(lib.accounts(), [('ADCB', 'Current 1234')])
+        self.assertFalse((lib.root() / 'ADCB' / lib.NO_ACCOUNT).exists())
+        self.assertEqual(lib.remove(lib.entries()), 1)
+        self.assertEqual(lib.entries(), [])
+        self.assertFalse((lib.root() / 'ADCB' / 'Statements' / '2022' / 'Jan.pdf').exists())
+
+    def test_tags_and_sage_marks(self):
+        lib = self.lib
+        jan = self.pdf('Jan.pdf', b'%PDF jan')
+        lib.add_statement('HSBC', 'X', self.moves(('28/12/2021', 'A', '-1.00'), ('05/01/2022', 'B', '2.00')), jan)
+        dec = lib.select({'month': 12})
+        lib.set_tags(dec, ['Client A', 'Pending'])
+        lib.set_tags(lib.entries(), ['Client A'])
+        lib.set_tags(dec, ['Pending'], 'remove')
+        lib.set_sage(dec, True)
+        self.assertEqual(lib.all_tags(), ['Client A'])
+        self.assertEqual([lab for lab, _k, _c in lib.tree('tag')], ['Client A'])
+        self.assertEqual(len(lib.select({'tag': 'Client A'})), 2)
+        lib.add_statement('HSBC', 'X', self.moves(('28/12/2021', 'A', '-1.00'), ('05/01/2022', 'B', '2.00')), jan)
+        dec = lib.select({'month': 12})[0]                               # converted again: marks kept
+        self.assertEqual((dec['tags'], bool(dec.get('sage'))), (['Client A'], True))
+        lib.set_tags(lib.entries(), [], 'set')
+        self.assertEqual([lab for lab, _k, _c in lib.tree('tag')], [lib.NO_TAG])
+        self.assertEqual(len(lib.entries('client a')), 0)
+
+    def test_move_library(self):
+        lib = self.lib
+        lib.add_statement('HSBC', 'X', self.moves(('05/01/2022', 'B', '2.00')), self.pdf('a.pdf', b'1'))
+        new = Path(self.tmp.name) / 'Documents' / 'BankTools library'
+        lib.set_root(new)
+        self.assertEqual(lib.root(), new)
+        self.assertEqual(len(lib.entries()), 1)
+        self.assertTrue((new / lib.entries()[0]['csv']).exists())
+
+    def test_guess_account(self):
+        import statements
+        self.assertEqual(statements.guess_account(['x', 'Account Number : 1234-567890-001 AED']), '1234-567890-001')
+        self.assertEqual(statements.guess_account(['A/C No. 12 345 678 90']), '12 345 678 90')
+        self.assertEqual(statements.guess_account(['Statement date 01/01/2022']), '')
+
+
+def _draw_pdf(path, lines):
+    from reportlab.pdfgen import canvas
+    c = canvas.Canvas(str(path))
+    c.setFont('Courier', 7)
+    y = 800
+    for line in lines:
+        if line.startswith('====='):
+            if y < 800:
+                c.showPage()
+                c.setFont('Courier', 7)
+                y = 800
+            continue
+        c.drawString(20, y, line)
+        y -= 10
+    c.save()
+
+
+class OneCsvPerAccountTests(unittest.TestCase):
+    def test_statements_joined_per_account_and_kept_in_library(self):
+        try:
+            import reportlab  # noqa: F401
+        except ImportError:
+            self.skipTest('reportlab not installed')
+        import library
+        import statements
+        tmp = Path(tempfile.mkdtemp())
+        old = (library.DEFAULT_ROOT, library.LOCATION_FILE)
+        library.DEFAULT_ROOT, library.LOCATION_FILE = tmp / 'library', tmp / 'loc.txt'
+        try:
+            jan, feb = tmp / 'Statement_2021-01.pdf', tmp / 'Statement_2021-02.pdf'
+            _draw_pdf(jan, HSBC_LINES)
+            _draw_pdf(feb, [l.replace('9 January 2021', '9 February 2021').replace(' Dec ', ' Jan ')
+                            for l in HSBC_LINES])
+            log = []
+            ok, bad = statements.convert([feb, jan], tmp / 'out', log.append, per_account=True)
+            self.assertEqual((ok, bad), (2, 0), '\n'.join(log))
+            names = sorted(p.name for p in (tmp / 'out').glob('*.csv'))
+            self.assertEqual(names, ['HSBC Hong Kong_Foreign Currency Savings USD_2020-12_to_2021-01.csv',
+                                     'HSBC Hong Kong_HKD Current_2020-12_to_2021-01.csv',
+                                     'HSBC Hong Kong_HKD Savings_2020-12_to_2021-01.csv'])
+            rows = (tmp / 'out' / names[2]).read_text().splitlines()
+            self.assertEqual(len(rows), 7)                       # header + 3 + 3
+            self.assertEqual([r[:10] for r in rows[1:]], ['13/12/2020', '18/12/2020', '31/12/2020',
+                                                          '13/01/2021', '18/01/2021', '31/01/2021'])
+            self.assertEqual(len(library.select({'account': 'HKD Savings'})), 2)       # Dec and Jan
+            self.assertEqual(len({e['pdf'] for e in library.entries()}), 2)            # each PDF once
+            import bank_registry
+            per_row = bank_registry.rows_for_csv((tmp / 'out' / names[2]).resolve())
+            self.assertEqual([p.name for p, _ in per_row], ['Statement_2021-01.pdf'] * 3 + ['Statement_2021-02.pdf'] * 3)
+        finally:
+            library.DEFAULT_ROOT, library.LOCATION_FILE = old
+
+
+class ReaderFallbackAndProblemsTests(unittest.TestCase):
+    """A reader created with Claude for another layout must not break PDFs that already worked, and
+    every PDF that fails is kept in the problem list until it converts."""
+
+    BAD_READER = """from decimal import Decimal
+from bancos.comun import Extracto, Movimiento
+NOMBRE = "Greedy Test Reader"
+
+
+def detectar(texto):
+    return "HSBC" in texto
+
+
+def leer(lineas, ruta_pdf=None):
+    ext = Extracto(banco=NOMBRE, cuenta="HKD Savings", saldo_inicial=Decimal("1"), saldo_final=Decimal("5"))
+    ext.movimientos = [Movimiento("01/01/2021", "WRONG", Decimal("1"), None, "Page 1, line 1")]
+    return ext
+"""
+
+    def test_fallback_and_problem_list(self):
+        try:
+            import reportlab  # noqa: F401
+        except ImportError:
+            self.skipTest('reportlab not installed')
+        import bancos
+        import bank_registry
+        import claude_reader as cr
+        import library
+        import statements
+        tmp = Path(tempfile.mkdtemp())
+        old = (cr.CUSTOM_DIR, library.DEFAULT_ROOT, library.LOCATION_FILE)
+        cr.CUSTOM_DIR = tmp / 'custom_readers'
+        library.DEFAULT_ROOT, library.LOCATION_FILE = tmp / 'library', tmp / 'loc.txt'
+        try:
+            cr.CUSTOM_DIR.mkdir()
+            (cr.CUSTOM_DIR / 'greedy.py').write_text(self.BAD_READER, encoding='utf-8')
+            bancos.recargar()
+            self.assertEqual(bancos.BANCOS[0].NOMBRE, 'Greedy Test Reader (custom)')
+            good = tmp / 'Statement_2021-01.pdf'
+            _draw_pdf(good, HSBC_LINES)
+            broken = tmp / 'Statement_2021-02.pdf'           # a balance that does not match
+            _draw_pdf(broken, [l.replace('9 January 2021', '9 February 2021').replace(' Dec ', ' Jan ')
+                               .replace('47,604.14', '47,999.14') for l in HSBC_LINES])
+            unknown = tmp / 'Other_bank.pdf'
+            _draw_pdf(unknown, ['===== PÁGINA 1 =====', 'SOME OTHER BANK', 'Date Description Amount'])
+            log = []
+            ok, bad = statements.convert([good, broken, unknown], tmp / 'out', log.append, per_account=True)
+            self.assertEqual((ok, bad), (1, 2), '\n'.join(log))
+            self.assertTrue(any('used HSBC Hong Kong' in l for l in log), '\n'.join(log))
+            names = sorted(p.name for p in (tmp / 'out').glob('*.csv'))
+            self.assertIn('HSBC Hong Kong_HKD Savings_2020-12_INCOMPLETE.csv', names)
+            self.assertIn('HSBC Hong Kong_HKD Current_2020-12_to_2021-01.csv', names)
+            probs = {p['name']: p for p in bank_registry.problems()}
+            self.assertEqual(set(probs), {'Statement_2021-02.pdf', 'Other_bank.pdf'})
+            self.assertEqual(probs['Statement_2021-02.pdf']['reason'], statements.DOES_NOT_ADD_UP)
+            self.assertEqual(probs['Statement_2021-02.pdf']['accounts'], ['HKD Savings'])
+            self.assertIn('balance does not match', probs['Statement_2021-02.pdf']['details'])
+            self.assertIn('Greedy Test Reader', probs['Statement_2021-02.pdf']['details'])
+            self.assertEqual(probs['Other_bank.pdf']['reason'], statements.NOT_RECOGNISED)
+            # fixed: the PDF converts -> it leaves the list
+            _draw_pdf(broken, [l.replace('9 January 2021', '9 February 2021').replace(' Dec ', ' Jan ')
+                               for l in HSBC_LINES])
+            log = []
+            statements.convert([broken], tmp / 'out', log.append, per_account=True, retry=True)
+            self.assertEqual([p['name'] for p in bank_registry.problems()], ['Other_bank.pdf'])
+            names = sorted(p.name for p in (tmp / 'out').glob('*.csv'))
+            self.assertEqual(names, ['HSBC Hong Kong_Foreign Currency Savings USD_2020-12_to_2021-01.csv',
+                                     'HSBC Hong Kong_HKD Current_2020-12_to_2021-01.csv',
+                                     'HSBC Hong Kong_HKD Savings_2020-12_to_2021-01.csv'], '\n'.join(log))
+            rows = (tmp / 'out' / names[2]).read_text().splitlines()
+            self.assertEqual(len(rows), 7)                       # complete: December and January
+        finally:
+            cr.CUSTOM_DIR, library.DEFAULT_ROOT, library.LOCATION_FILE = old
+            bancos.recargar()
+
+
+class BankRegistryTests(unittest.TestCase):
+    def setUp(self):
+        import bank_registry as reg
+        import claude_reader as cr
+        self.reg, self.cr = reg, cr
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (reg.STATUS_FILE, reg.CUSTOM_DIR, reg.BACKUP_DIR, cr.CUSTOM_DIR)
+        reg.STATUS_FILE = Path(self.tmp.name) / 'status.json'
+        reg.CUSTOM_DIR = cr.CUSTOM_DIR = Path(self.tmp.name) / 'custom_readers'
+        reg.BACKUP_DIR = reg.CUSTOM_DIR / 'backups'
+
+    def tearDown(self):
+        import bancos
+        self.reg.STATUS_FILE, self.reg.CUSTOM_DIR, self.reg.BACKUP_DIR, self.cr.CUSTOM_DIR = self.old
+        bancos.recargar()
+        self.tmp.cleanup()
+
+    def test_ticks_and_csv_pages(self):
+        from bancos.comun import Movimiento
+        reg = self.reg
+        moves = [Movimiento('01/01/2022', 'A', D(1), None, 'Page 2, line 5'),
+                 Movimiento('02/01/2022', 'B', D(1), None, 'line 9')]
+        reg.record('HSBC Hong Kong', 'HKD Savings', Path('/x/a.pdf'), Path('/x/a.csv'), True, moves)
+        reg.set_working('HSBC Hong Kong (custom)', True)
+        reg.set_checked('HSBC Hong Kong', 'HKD Savings', True)
+        [hsbc] = [r for r in reg.readers() if r['name'] == 'HSBC Hong Kong']
+        self.assertTrue(hsbc['working'])
+        self.assertEqual(hsbc['kind'], 'Built-in')
+        self.assertTrue(hsbc['accounts'][0]['checked'])
+        self.assertEqual(reg.pdf_for_csv(Path('/x/a.csv')), (None, [2, None]))    # PDF not on disk
+
+    def test_fixed_builtin_replaces_it_and_restore_goes_back(self):
+        import bancos
+        from bancos import adcb
+        reg = self.reg
+        reg.CUSTOM_DIR.mkdir(parents=True)
+        fixed = reg.CUSTOM_DIR / 'adcb.py'
+        fixed.write_text(reg.reader_source(adcb), encoding='utf-8')
+        bancos.recargar()
+        self.assertNotIn(adcb, bancos.BANCOS)
+        [r] = [r for r in reg.readers() if r['name'] == 'ADCB']
+        self.assertEqual((r['kind'], r['can_restore']), ('Fixed with Claude', True))
+        self.assertEqual(reg.restore_previous(fixed), 'The built-in reader is used again.')
+        bancos.recargar()
+        self.assertIn(adcb, bancos.BANCOS)
+        self.assertEqual(self.cr.can_fix(adcb), '')
+        from bancos import citi, wio
+        self.assertIn('opens the PDF directly', self.cr.can_fix(citi))
+        self.assertIn('CSV', self.cr.can_fix(wio))
+
+
+class AnonymizerTests(unittest.TestCase):
+    def test_structure_kept_values_changed(self):
+        from openpyxl import Workbook, load_workbook
+        from anonymize import anonymize_file
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / 'Acme Holdings.xlsx'
+            wb = Workbook()
+            sh = wb.active
+            sh.append(['Date', 'Description', 'Balance', 'Account'])
+            sh.append([dt.datetime(2022, 3, 15), 'Payment to John Smith', 1234.56, '12345678901'])
+            sh.append([dt.datetime(2022, 3, 16), 'Payment to John Smith', 0, '12345678901'])
+            sh.merge_cells('A5:B5')
+            wb.save(src)
+            out = anonymize_file(src, seed=1)
+            self.assertNotIn('Acme', out.name)
+            rows = list(load_workbook(out).worksheets[0].values)
+            self.assertEqual(rows[0], ('Date', 'Description', 'Balance', 'Account'))
+            date, desc, bal, acc = rows[1]
+            self.assertEqual((date.year, date.month), (2022, 3))
+            self.assertEqual(desc, 'Payment to Xxxx Xxxxx')
+            self.assertNotEqual(bal, 1234.56)
+            self.assertEqual(len(f'{bal:.2f}'), len('1234.56'))
+            self.assertEqual(acc, 'X' * 11)
+            self.assertEqual(rows[2][1], desc)      # same text -> same anonymized text
+            self.assertEqual(rows[2][2], 0)         # zero stays zero
+
+
+class StatementAnonymizerTests(unittest.TestCase):
+    def test_csv(self):
+        from anonymize import anonymize_csv
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / 'wio.csv'
+            src.write_text('Account name,Account number,Date,Description,Amount\n'
+                           'John Smith,9876543210,2022-01-05,Transfer from ACME,0.00\n', encoding='utf-8')
+            rows = anonymize_csv(src, seed=2).read_text(encoding='utf-8').splitlines()
+            self.assertEqual(rows[0], 'Account name,Account number,Date,Description,Amount')
+            name, number, date, desc, amount = rows[1].split(',')
+            self.assertEqual((name, number, desc, amount), ('Xxxx Xxxxx', 'X' * 10, 'Transfer from XXXX', '0.00'))
+            self.assertTrue(date.startswith('2022-01-'))
+
+    def test_pdf(self):
+        try:
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            self.skipTest('reportlab not installed (only needed for this test)')
+        from anonymize import anonymize_pdf
+        with tempfile.TemporaryDirectory() as folder:
+            pdf = Path(folder) / 'Bank_2022.pdf'
+            c = canvas.Canvas(str(pdf))
+            c.drawString(30, 800, 'Statement for JOHN SMITH 05NOV22 account 12345678901')
+            c.drawString(30, 780, '05/11/2022 TRANSFER 1,234.56 0.00')
+            c.save()
+            out = anonymize_pdf(pdf, seed=1)
+            self.assertEqual(out.name, 'Bank_2022_ANONYMOUS.txt')
+            text = out.read_text(encoding='utf-8')
+            self.assertIn('===== PÁGINA 1 =====', text)
+            self.assertNotIn('JOHN', text)
+            self.assertNotIn('12345678901', text)
+            self.assertNotIn('1,234.56', text)
+            self.assertRegex(text, r'Statement for XXXX XXXXX \d\dNOV22 account X{11}')
+            self.assertRegex(text, r'\d\d/11/2022 TRANSFER [1-9],\d{3}\.\d\d 0\.00')
+
+
+CPB_LINES = [
+    '===== PÁGINA 1 =====', '  2026 Transaction Report Mr Sample', '  Your Citi Private Bank Team:', '  Transaction Details', '   By Date',
+    '  Trade Value Account Transaction Transaction Description       Txn. Exch.    Units Price in  Amount     Market',
+    '  Date Date Number    Type     Number                           Ccy   Rate        Txn Ccy                Value',
+    '  05Feb26 07Feb26 1/111111/111 Foreign Exchange - FX2602050001 BUY EUR 100,000.00 SELL USD EUR 0.925926 100,000.0000 EUR 100,000.00',
+    '                      Buy                  108,000.00 DEAL RATE 1.0800000',
+    '           0/555555/055                                                                   USD 108,000.00',
+    '  05Feb26 07Feb26 1/111111/111 Foreign Exchange FX2602050001 BUY EUR 100000 SELL USD 108000 DEAL RATE 1.08',
+    '                                           1.0800',
+    '  05Feb26 07Feb26 1/111111/111 Foreign Exchange - FX2602050001 BUY EUR 100,000.00 SELL USD USD (108,000.0000) (108,000.00)',
+    '                      Sell                 108,000.00 DEAL RATE 1.0800000',
+    '           0/192384/059',
+    '  20Feb26 20Feb26 1/111111/111 Xxxx Transfer - FT2605000001 PAYER LTD OWN USD 1,500.0000 1,500.00',
+    '                      Incoming             ACCOUNT TRANSFER',
+    '           0/192384/059',
+    '                                                                                                        continued',
+    '  Investment products are not insured by FDIC and may lose value.',
+]
+
+
+HSBC_LINES = """===== PÁGINA 1 =====
+          MR JOHN SAMPLE                           Number :         123-456789-833
+                                                   Branch :       CENTRAL BRANCH
+                                                                    9 January 2021
+          HSBC Premier - Deposits
+===== PÁGINA 2 =====
+          HSBC Premier Account Transaction History
+
+          HKD Savings
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          8 Dec B/F BALANCE                                         52,557.23
+          13 Dec CREDIT CARD PAYMENT
+                4500123412341234                           953.10   51,604.13
+          18 Dec CR TO 123-456789-001
+                NC2012180001(16DEC20)                     4,000.00 47,604.13
+          31 Dec CREDIT INTEREST                  0.01              47,604.14
+          HKD Current
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          8 Dec B/F BALANCE                                          1,397.54
+          18 Dec FROM SAMPLE J
+                NC2012180002(15DEC20)           4,000.00            5,397.54
+          Foreign Currency Savings
+          CCY Date Transaction Details          Deposit  Withdrawal  Balance
+          USD 8 Dec B/F BALANCE                                    2,677,429.23
+             31 Dec CREDIT INTEREST               9.20             2,677,438.43
+             31 Dec WITHDRAWAL                            33,438.43 2,644,000.00
+          EUR 8 Dec B/F BALANCE                                        0.94
+          Total Relationship Balance
+          The Hongkong and Shanghai Banking Corporation Limited
+""".splitlines()
+
+SCPB_MONTH = """===== PÁGINA {p} =====
+                    {stmt} Portfolio number Reference currency Client Statement Page
+      Standard Chartered Private Bank
+      Transaction          Summary
+      Cash  Accounts   Transactions
+                                                           Account Reference
+                             Value                        currency  currency Weight
+      Date  Description       date      Debit     Credit   balance balance (USD) (%)
+      SINGLE IB ACCOUNT - 0123456789 - USD
+            Opening Balance                             {opening}
+                                          A
+{rows}
+===== PÁGINA {p2} =====
+                    {stmt} Portfolio number Reference currency Client Statement Page
+      Cash  Accounts   Transactions (continued)
+      Date  Description       date      Debit     Credit   balance balance (USD) (%)
+{rows2}
+                                                         {closing}  {closing} 0.02
+            Closing Balance      I                                     0.00
+      Fixed-Term   Investments   Transactions
+       Date Event      Period    Reference No Ccy   Rate   Principal Interest Total at Period End
+       04 Feb 26 MATURED TIME 17 NOV 2025 - MM0123 USD 9.00000% 4,457,000.00 23,702.36 4,480,702.36
+"""
+SCPB_LINES = (SCPB_MONTH.format(p=1, p2=2, stmt="20 January 2026", opening="6,784.29", closing="6,784.31", rows=(
+    "      05 Jan 26 CREDIT INTEREST 16 Jan 26          0.02    6,784.31"), rows2="")
+    + SCPB_MONTH.format(p=3, p2=4, stmt="10 February 2026", opening="6,784.31", closing="64,484.31", rows=(
+        "      02 Feb 26 MATURED TIME DEPOSIT 02 Feb 26 4,457,000.00 4,463,784.31\n"
+        "            9% 17/11/2025-19/02/2026\n"
+        "                                 I\n"
+        "            MM0123456789\n"
+        "      03 Feb 26 TIME DEPOSIT INTEREST 03 Feb 26 C23,702.36 4,487,486.67\n"
+        "            9% 17/11/2025-19/02/2026       C\n"
+        "\n"
+        "        Please refer to the Important Information section at the end of this statement."),
+        rows2=("      09 Feb 26 NEW DEPOSIT 09 Feb 26 4,423,000.00         64,486.67\n"
+               "            9.1% 09/02/2026-09/05/2026\n"
+               "      28 Feb 26 OD INTEREST 28 Feb 26 2.36             64,484.31"))).splitlines()
+
+
+class HsbcTests(unittest.TestCase):
+    def test_accounts_years_and_signs(self):
+        from bancos import BANCOS, hsbc
+        from bancos.comun import comprobar
+        text = "\n".join(HSBC_LINES)
+        self.assertEqual(next(b for b in BANCOS if b.detectar(text)), hsbc)
+        result = {e.cuenta: e for e in hsbc.leer(HSBC_LINES)}
+        self.assertEqual(list(result), ['HKD Savings', 'HKD Current', 'Foreign Currency Savings USD',
+                                        'Foreign Currency Savings EUR'])
+        for name in ('HKD Savings', 'HKD Current', 'Foreign Currency Savings USD'):
+            self.assertEqual(comprobar(result[name]), [], name)
+        sav = result['HKD Savings']
+        self.assertEqual([(m.fecha, m.importe) for m in sav.movimientos],
+                         [('13/12/2020', D('-953.10')), ('18/12/2020', D('-4000.00')), ('31/12/2020', D('0.01'))])
+        self.assertEqual(sav.movimientos[1].descripcion, 'CR TO 123-456789-001 NC2012180001(16DEC20)')
+        self.assertEqual((sav.saldo_inicial, sav.saldo_final), (D('52557.23'), D('47604.14')))
+        self.assertEqual(result['HKD Current'].movimientos[0].importe, D('4000.00'))
+        usd = result['Foreign Currency Savings USD']
+        self.assertEqual([m.importe for m in usd.movimientos], [D('9.20'), D('-33438.43')])
+        self.assertEqual(result['Foreign Currency Savings EUR'].movimientos, [])
+
+    def test_replaces_the_custom_reader(self):
+        import bancos
+        self.assertIn('HSBC Hong Kong (Statement of Account)', bancos.SUSTITUIDOS)
+
+
+class StandardCharteredPrivateBankTests(unittest.TestCase):
+    def test_months_joined_signs_from_balance(self):
+        from bancos import BANCOS, scpb
+        from bancos.comun import comprobar
+        text = "\n".join(SCPB_LINES)
+        self.assertEqual(next(b for b in BANCOS if b.detectar(text)), scpb)
+        [ext] = scpb.leer(SCPB_LINES)
+        self.assertEqual(ext.cuenta, '0123456789_USD')
+        self.assertEqual(comprobar(ext), [])
+        self.assertEqual([(m.fecha, m.importe) for m in ext.movimientos], [
+            ('05/01/2026', D('0.02')), ('02/02/2026', D('4457000.00')), ('03/02/2026', D('23702.36')),
+            ('09/02/2026', D('-4423000.00')), ('28/02/2026', D('-2.36'))])
+        self.assertEqual(ext.movimientos[1].descripcion, 'MATURED TIME DEPOSIT 9% 17/11/2025-19/02/2026 MM0123456789')
+        self.assertEqual(ext.movimientos[2].descripcion, 'TIME DEPOSIT INTEREST 9% 17/11/2025-19/02/2026')
+        self.assertEqual(ext.movimientos[3].descripcion, 'NEW DEPOSIT 9.1% 09/02/2026-09/05/2026')
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('6784.29'), D('64484.31')))
+
+    def test_missing_month_is_reported(self):
+        from bancos import scpb
+        from bancos.comun import comprobar
+        lines = [l.replace('6,784.31', '6,999.99') if 'Opening' in l and i > 20 else l
+                 for i, l in enumerate(SCPB_LINES)]
+        [ext] = scpb.leer(lines)
+        self.assertTrue(any('a month is missing' in a for a in comprobar(ext)))
+
+
+class CitiPrivateBankTests(unittest.TestCase):
+    def test_transaction_report(self):
+        from bancos import BANCOS, citipb
+        from bancos.comun import comprobar
+        text = '\n'.join(CPB_LINES)
+        self.assertEqual([b.NOMBRE for b in BANCOS if b.detectar(text)][0], 'Citi Private Bank')
+        result = {e.cuenta: e for e in citipb.leer(CPB_LINES)}
+        self.assertEqual(sorted(result), ['0-192384-059_USD', '0-555555-055_EUR'])
+        usd = result['0-192384-059_USD']
+        self.assertEqual(comprobar(usd), [])
+        self.assertEqual([(m.fecha, m.importe) for m in usd.movimientos],
+                         [('05/02/2026', D('-108000.00')), ('20/02/2026', D('1500.00'))])
+        self.assertEqual(usd.movimientos[1].descripcion, 'Xxxx Transfer - Incoming PAYER LTD OWN ACCOUNT TRANSFER')
+        eur = result['0-555555-055_EUR'].movimientos
+        self.assertEqual((len(eur), eur[0].importe), (1, D('100000.00')))
+        self.assertNotIn('FDIC', ' '.join(m.descripcion for e in result.values() for m in e.movimientos))
+
+    def test_units_must_match_amount(self):
+        from bancos import citipb
+        from bancos.comun import comprobar
+        lines = [l.replace('1,500.0000 1,500.00', '1,500.0000 1,600.00') for l in CPB_LINES]
+        errors = [e for ext in citipb.leer(lines) for e in comprobar(ext)]
+        self.assertTrue(any('do not match' in e for e in errors), errors)
+
+
+CPS_LINES = [
+    '===== PÁGINA 1 =====', '  Portfolio Account Summary', '  Your Citi Private Bank Team:',
+    '===== PÁGINA 3 =====', '  Portfolio Account Summary', '  Transaction Details',
+    '  Transaction Value Transaction Type Description        Transaction Number  Debit         Credit     Running Balance',
+    '  Date    Date',
+    '  4/111111/074 Current Account',
+    '  US Dollar 0/111111/037 CALL DEPOSITS USD USD IBAN GB06 CITI 1234 5678 9012 02 SWIFT BIC CITIGB2L',
+    '  01Jan25#                     Opening Balance                                                           1,000.00',
+    '  05Feb25# 06Feb25 Transfer to Fixed Transfer to Fixed Deposit FT2503600001      500.00  1,500.00',
+    '                  Deposit',
+    '  10Feb25# 10Feb25 FT Outgoing Swift PAYEE LTD INVOICE 12 FT2504100002 (200.00)',
+    '                               PAYMENT FOR SERVICES',
+    '  10Feb25# 10Feb25 Cash Transfer Charges PAYEE LTD FT2504100003 (25.00) 1,275.00',
+    '  28Feb25# 01Mar25 Credit Interest Credit Interest      CI20250228000000000001              4.50        1,279.50',
+    '  31Dec25#                     Closing Balance                          (225.00)  504.50    1,279.50',
+    '  Euro 0/111111/066 CALL DEPOSITS EUR EUR IBAN GB35 CITI 1234 5678 9012 03 SWIFT BIC CITIGB2L',
+    '  01Jan25#                     Opening Balance                                                           0.00',
+    '  31Dec25#                     Closing Balance                                                           0.00',
+    '                                                                                                      continued',
+    '  As a valued client, you are entitled to request a break-down of the fees.',
+]
+
+
+class CitiSummaryTests(unittest.TestCase):
+    def test_account_summary(self):
+        from bancos import BANCOS, citipb_summary
+        from bancos.comun import comprobar
+        self.assertEqual([b.NOMBRE for b in BANCOS if b.detectar('\n'.join(CPS_LINES))][0],
+                         'Citi Private Bank (Account Summary)')
+        result = {e.cuenta: e for e in citipb_summary.leer(CPS_LINES)}
+        usd = result['0-111111-037_USD']
+        self.assertEqual(comprobar(usd), [])
+        self.assertEqual([(m.fecha, m.importe) for m in usd.movimientos],
+                         [('05/02/2025', D('500.00')), ('10/02/2025', D('-200.00')),
+                          ('10/02/2025', D('-25.00')), ('28/02/2025', D('4.50'))])
+        self.assertEqual([m.descripcion for m in usd.movimientos],
+                         ['Transfer to Fixed Deposit', 'FT Outgoing Swift PAYEE LTD INVOICE 12 PAYMENT FOR SERVICES',
+                          'Cash Transfer Charges PAYEE LTD', 'Credit Interest'])
+        self.assertEqual(result['0-111111-066_EUR'].movimientos, [])
+
+    def test_page_breaks(self):
+        from bancos import citipb_summary
+        from bancos.comun import comprobar
+        lines = list(CPS_LINES)
+        cut = lines.index([x for x in lines if 'FT Outgoing Swift' in x][0]) + 1
+        new_page = ['                                                                                                      continued',
+                    '  As a valued client, you are entitled to request a break-down of the fees.',
+                    '===== PÁGINA 4 =====', '  Portfolio Account Summary', '  Transaction Details', '                continued',
+                    lines[6], lines[7], '  4/111111/074 Current Account continued', lines[9] + ' continued']
+        lines = lines[:cut] + new_page + lines[cut:]
+        usd = {e.cuenta: e for e in citipb_summary.leer(lines)}['0-111111-037_USD']
+        self.assertEqual(comprobar(usd), [])
+        self.assertEqual(usd.movimientos[1].descripcion,
+                         'FT Outgoing Swift PAYEE LTD INVOICE 12 PAYMENT FOR SERVICES')   # continued on next page
+
+    def test_wrong_balance_is_reported(self):
+        from bancos import citipb_summary
+        from bancos.comun import comprobar
+        lines = [l.replace('(25.00) 1,275.00', '(25.00) 1,276.00') for l in CPS_LINES]
+        usd = {e.cuenta: e for e in citipb_summary.leer(lines)}['0-111111-037_USD']
+        self.assertTrue(any('does not match' in e for e in comprobar(usd)))
+
+
+class ReviewTests(unittest.TestCase):
+    def test_find_unsafe_mask_and_approve(self):
+        import claude_reader as cr
+        text = 'Account Group ERXXXXXXXXX-0657 Xxxxxxx BOX CORP 12345 and 99999999'
+        issues = {i['item']: i['kind'] for i in cr.find_unsafe(text, 'ref 12345')}
+        self.assertEqual(issues, {'BOX': 'word', 'CORP': 'word', '12345': 'number', '99999999': 'number'})
+        self.assertNotIn('ERXXXXXXXXX', str(cr.find_unsafe(text, '')))     # letters + masked number: fine
+        masked = cr.mask_in_text(text, 'BOX')
+        self.assertIn('XXX CORP', masked)
+        left = {i['item'] for i in cr.find_unsafe(masked, 'ref 12345', approved={'corp', '12345', '99999999'})}
+        self.assertEqual(left, set())
+        with self.assertRaises(cr.UnsafeText):
+            cr.verify_client_text(text, 'ref 12345')
+        cr.verify_client_text(masked, 'ref 12345', approved={'CORP', '12345', '99999999'})
+
+    def test_remember_allowed(self):
+        import anonymize
+        import claude_reader as cr
+        old = anonymize.EXTRA_WORDS_FILE
+        with tempfile.TemporaryDirectory() as tmp:
+            anonymize.EXTRA_WORDS_FILE = Path(tmp) / 'allowed_words.txt'
+            anonymize.EXTRA_WORDS_FILE.write_text('# comment\nfoo\n', encoding='utf-8')
+            try:
+                cr.remember_allowed({'Foo', 'Placement', '12345'})
+                self.assertEqual(anonymize.EXTRA_WORDS_FILE.read_text(encoding='utf-8'),
+                                 '# comment\nfoo\nPlacement\n')
+                self.assertEqual(anonymize.Anonymizer().text('New Placement'), 'New Placement')
+            finally:
+                anonymize.EXTRA_WORDS_FILE = old
+
+
+class PasswordTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            from reportlab.lib.pdfencrypt import StandardEncryption
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            self.skipTest('reportlab not installed (only needed for this test)')
+        self.folder = tempfile.TemporaryDirectory()
+        self.pdf = Path(self.folder.name) / 'protected.pdf'
+        c = canvas.Canvas(str(self.pdf), encrypt=StandardEncryption('1234', ownerPassword='o', strength=128))
+        c.setFont('Courier', 8)
+        for i, line in enumerate([
+                'Statement of Account',
+                'Date        Description              Chq/Ref No  Value Date   Debit      Credit      Balance',
+                '01/01/2022  BALANCE B/F                          01/01/2022   0.00       0.00     10,000.00',
+                '05/01/2022  INWARD REMITTANCE FROM ACME          05/01/2022   0.00   2,500.00     12,500.00',
+                '31/01/2022  CLOSING BALANCE                      31/01/2022                       12,500.00']):
+            c.drawString(30, 800 - 12 * i, line)
+        c.save()
+        from bancos import comun
+        comun.CONTRASENAS.clear()
+
+    def tearDown(self):
+        self.folder.cleanup()
+
+    def test_password_needed_wrong_and_right(self):
+        from bancos.comun import PasswordRequired, probar_contrasenas
+        with self.assertRaisesRegex(PasswordRequired, 'protected'):
+            probar_contrasenas(self.pdf)
+        with self.assertRaisesRegex(PasswordRequired, 'wrong password'):
+            probar_contrasenas(self.pdf, ['bad'])
+        self.assertEqual(probar_contrasenas(self.pdf, ['bad', '1234']), '1234')
+
+    def test_convert_and_anonymize_protected(self):
+        import statements
+        from anonymize import anonymize_pdf
+        log = []
+        self.assertEqual(statements.convert([self.pdf], Path(self.folder.name) / 'out', log.append), (0, 1))
+        self.assertIn('protected with a password', '\n'.join(log))
+        self.assertEqual(statements.convert([self.pdf], Path(self.folder.name) / 'out', log.append,
+                                            passwords=['1234']), (1, 0))
+        out = anonymize_pdf(self.pdf, passwords=['1234'])
+        self.assertIn('Statement of Account', out.read_text(encoding='utf-8'))
+
+
+GOOD_READER = """import re
+from decimal import Decimal
+from bancos.comun import Extracto, Movimiento, leer_importe, limpiar
+
+NOMBRE = "Acme Test Bank"
+RE_ROW = re.compile(r"^\\s*(\\d{2}/\\d{2}/\\d{4})\\s+(.*?)\\s+((?:[\\d,]+\\.\\d{2}\\s+)*)([\\d,]+\\.\\d{2})\\s*$")
+
+
+def detectar(texto):
+    return "Account Statement" in texto and bool(re.search(r"\\w{4} \\w{3}\\s+\\w{4} \\w{2}\\s+Balance", texto))
+
+
+def leer(lineas, ruta_pdf=None):
+    ext = Extracto(banco=NOMBRE)
+    prev = None
+    for n, l in enumerate(lineas, 1):
+        m = RE_ROW.match(l)
+        if not m:
+            continue
+        desc, saldo = limpiar(m.group(2)), leer_importe(m.group(4))
+        if desc.lower().startswith("opening"):
+            ext.saldo_inicial = prev = saldo
+            continue
+        if desc.lower().startswith("closing"):
+            ext.saldo_final = saldo
+            continue
+        imp = leer_importe(m.group(3).split()[0])
+        if SIGN and prev is not None and saldo < prev:
+            imp = -imp
+        ext.movimientos.append(Movimiento(m.group(1), desc, imp, saldo, f"Line {n}"))
+        prev = saldo
+    return ext
+"""
+
+
+class ClaudeReaderTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            self.skipTest('reportlab not installed (only needed for this test)')
+        import claude_reader
+        self.cr = claude_reader
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (claude_reader.CUSTOM_DIR, claude_reader.REQUESTS_DIR)
+        claude_reader.CUSTOM_DIR = Path(self.tmp.name) / 'custom_readers'
+        claude_reader.REQUESTS_DIR = Path(self.tmp.name) / 'ai_requests'
+        self.pdf = Path(self.tmp.name) / 'acme.pdf'
+        c = canvas.Canvas(str(self.pdf))
+        c.setFont('Courier', 8)
+        for i, line in enumerate([
+                'ACME BANK PLC          Account Statement',
+                'Account holder: JOHN SMITH        Account number 12345678',
+                'Date        Details                         Paid out    Paid in     Balance',
+                '01/01/2022  Opening balance                                         10,417.23',
+                '05/01/2022  PAYMENT TO JOHN SMITH            1,084.67                9,332.56',
+                '20/01/2022  SALARY ACME                                  3,519.88   12,852.44',
+                '31/01/2022  Closing balance                                         12,852.44']):
+            c.drawString(30, 800 - 12 * i, line)
+        c.save()
+
+    def tearDown(self):
+        self.cr.CUSTOM_DIR, self.cr.REQUESTS_DIR = self.old
+        self.tmp.cleanup()
+
+    def test_verify_blocks_real_words_and_numbers(self):
+        v = self.cr.verify_client_text
+        self.assertEqual(v('Date XXXX Xxxxx 1,234.56 Balance', 'x'), 'Date XXXX Xxxxx 1,234.56 Balance')
+        with self.assertRaises(self.cr.UnsafeText):
+            v('PAYMENT TO JOHN', 'x')
+        with self.assertRaises(self.cr.UnsafeText):
+            v('Account 55321', 'ref 55321 here')
+
+    def test_validate_code(self):
+        good = GOOD_READER.replace('SIGN and ', '')
+        self.cr.validate_code(good)
+        for bad in ('import os', 'x = open("a")', 'y = ().__class__', 'import socket', 'z = eval("1")'):
+            with self.assertRaises(self.cr.UnsafeCode):
+                self.cr.validate_code(good + '\n' + bad + '\n')
+
+    def test_approved_items_are_sent_others_blocked(self):
+        cr = self.cr
+        real, anon_lines, anon, _ = cr.prepare(self.pdf)
+        edited = anon_lines + ['   PLACEMENT note']
+        reply = '```python\n' + GOOD_READER.replace('SIGN and ', '') + '```'
+        with self.assertRaises(cr.UnsafeText):
+            cr.generate_reader(self.pdf, real, edited, anon, 'k', lambda s: None, ask=lambda s, m: reply)
+        sent = []
+        cr.generate_reader(self.pdf, real, edited, anon, 'k', lambda s: None, approved={'PLACEMENT', 'note'},
+                           ask=lambda s, m: (sent.append(m[-1]['content']), reply)[1])
+        self.assertIn('PLACEMENT note', sent[0])
+
+    def test_fix_reader_replaces_and_keeps_backup(self):
+        import bank_registry as reg
+        import importlib.util
+        cr = self.cr
+        old_dirs = (reg.CUSTOM_DIR, reg.BACKUP_DIR)
+        reg.CUSTOM_DIR, reg.BACKUP_DIR = cr.CUSTOM_DIR, cr.CUSTOM_DIR / 'backups'
+        try:
+            real, anon_lines, anon, _ = cr.prepare(self.pdf)
+            cr.CUSTOM_DIR.mkdir(parents=True, exist_ok=True)
+            current = cr.CUSTOM_DIR / 'acme_test_bank.py'
+            current.write_text(GOOD_READER.replace('SIGN and ', 'True and '), encoding='utf-8')
+            spec = importlib.util.spec_from_file_location('acme_cur', current)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            complaint = cr.prepare_complaint('JOHN SMITH payment 1,084.67 has the wrong sign', anon)
+            self.assertNotIn('JOHN', complaint)
+            self.assertIn('wrong sign', complaint)
+            renamed = '```python\n' + GOOD_READER.replace('SIGN and ', '').replace('Acme Test Bank', 'Other') + '```'
+            fixed = '```python\n' + GOOD_READER.replace('SIGN and ', '') + '```'
+            sent, replies = [], iter([renamed, fixed])
+            target, _ = cr.generate_reader(self.pdf, real, anon_lines, anon, 'k', lambda s: None,
+                                           fix={'module': mod, 'complaint': complaint},
+                                           ask=lambda s, m: (sent.append(m[-1]['content']), next(replies))[1])
+            self.assertEqual(target, current)
+            self.assertIn('This is the CURRENT reader', sent[0])
+            self.assertIn('wrong sign', sent[0])
+            self.assertNotIn('JOHN', ''.join(sent))
+            self.assertIn('Keep NOMBRE = "Acme Test Bank"', sent[1])
+            self.assertNotIn('True and', current.read_text())
+            [copy] = reg.backups(current)
+            self.assertIn('True and', copy.read_text())
+            self.assertIn('Previous version restored', reg.restore_previous(current))
+            self.assertIn('True and', current.read_text())
+            self.assertEqual(len(reg.backups(current)), 1)          # the fixed one is kept too
+        finally:
+            reg.CUSTOM_DIR, reg.BACKUP_DIR = old_dirs
+
+    def test_levels_choose_models(self):
+        cr = self.cr
+        listed = ['claude-sonnet-9-1', 'claude-opus-9-1', 'claude-haiku-9-1', 'claude-opus-8-0']
+        old = (cr._available_models, cr.MODEL_FILE)
+        cr._available_models = lambda key: listed
+        cr.MODEL_FILE = Path(self.tmp.name) / 'no_model.txt'
+        try:
+            self.assertEqual(cr.models_for_attempts('k', 'fast', 2), ['claude-haiku-9-1'] * 2)
+            self.assertEqual(cr.models_for_attempts('k', 'maximum', 1), ['claude-opus-9-1'])
+            self.assertEqual(cr.models_for_attempts('k', 'auto', 4),
+                             ['claude-sonnet-9-1', 'claude-sonnet-9-1', 'claude-opus-9-1', 'claude-opus-9-1'])
+            cr._available_models = lambda key: []          # API list not available -> fallback ids
+            self.assertEqual(cr.models_for_attempts('k', 'balanced', 1), ['claude-sonnet-5-5'])
+        finally:
+            cr._available_models, cr.MODEL_FILE = old
+
+    def test_auto_level_switches_to_opus(self):
+        cr = self.cr
+        real, anon_lines, anon, _ = cr.prepare(self.pdf)
+        old = (cr._available_models, cr.ask_claude, cr.MODEL_FILE)
+        cr._available_models = lambda key: ['claude-sonnet-9-1', 'claude-opus-9-1']
+        cr.MODEL_FILE = Path(self.tmp.name) / 'no_model.txt'
+        used = []
+        bad = '```python\nNOMBRE = "x"\ndef detectar(t):\n    return False\ndef leer(l, r=None):\n    return []\n```'
+        good = '```python\n' + GOOD_READER.replace('SIGN and ', '') + '```'
+
+        def fake(key, model, system, messages):
+            used.append(model)
+            return good if len(used) == 3 else bad
+        cr.ask_claude = fake
+        try:
+            log = []
+            cr.generate_reader(self.pdf, real, anon_lines, anon, 'k', log.append, level='auto')
+        finally:
+            cr._available_models, cr.ask_claude, cr.MODEL_FILE = old
+        self.assertEqual(used, ['claude-sonnet-9-1', 'claude-sonnet-9-1', 'claude-opus-9-1'])
+        self.assertIn('  Model: claude-opus-9-1', log)
+
+    def test_full_flow_only_anonymized_data_is_sent(self):
+        cr = self.cr
+        real, anon_lines, anon, _ = cr.prepare(self.pdf)
+        replies = iter([
+            '```python\nimport os\nNOMBRE = "x"\ndef detectar(t): return True\ndef leer(l, r=None): return None\n```',
+            '```python\n' + GOOD_READER.replace('SIGN and ', 'False and ') + '```',
+            '```python\n' + GOOD_READER.replace('SIGN and ', '') + '```'])
+        sent = []
+
+        def fake_ask(system, messages):
+            sent.append(messages[-1]['content'])
+            return next(replies)
+
+        log = []
+        target, result = cr.generate_reader(self.pdf, real, anon_lines, anon, 'sk-test', log.append, ask=fake_ask)
+        self.assertEqual(target.name, 'acme_test_bank.py')
+        self.assertEqual(len(sent), 3)
+        self.assertIn('Import not allowed: os', sent[1])
+        self.assertIn('WRONG SIGN', sent[2])                      # real problem explained (no amounts)...
+        self.assertIn('That line in the anonymized text', sent[2])
+        everything = '\n'.join(sent)
+        import re
+        for secret in ('JOHN', 'SMITH', 'ACME', '12345678', '10,417.23', '9,332.56', '12,852.44', '10417.23',
+                       '3,519.88', '1,084.67', '12852.44'):
+            self.assertIsNone(re.search(r'(?<![\d,.])' + re.escape(secret) + r'(?![\d])', everything),
+                              secret)                              # ...but never real data
+        self.assertEqual(sum(a['n'] for a in result['accounts']), 2)
+        files = sorted(p.name for p in next(cr.REQUESTS_DIR.iterdir()).iterdir())
+        self.assertIn('sent_1.txt', files)
+
+
+class MacAppTests(unittest.TestCase):
+    def test_bundle(self):
+        import plistlib
+        import subprocess
+        import sys
+        import mac_app
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            install = Path(tmp) / "Mr O'Brien BankTools"      # spaces and a quote in the path
+            install.mkdir()
+            (install / "VERSION").write_text("2.0.0")
+            old = (sys.platform, mac_app.HERE, Path.home, mac_app.target_folder)
+            sys.platform, mac_app.HERE = "darwin", install
+            Path.home = classmethod(lambda cls: home)
+            mac_app.target_folder = lambda: home / "Applications"
+            (home / "Applications").mkdir()
+            try:
+                app = mac_app.create()
+                info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+                launcher = app / "Contents" / "MacOS" / "BankTools"
+                self.assertEqual((info["CFBundleExecutable"], info["CFBundleShortVersionString"]),
+                                 ("BankTools", "2.0.0"))
+                self.assertTrue(launcher.stat().st_mode & 0o111)
+                self.assertEqual(subprocess.run(["bash", "-n", str(launcher)]).returncode, 0)
+                out = subprocess.run(["bash", "-c", launcher.read_text().split("cd ")[0] + 'echo "$APP_DIR"'],
+                                     capture_output=True, text=True).stdout.strip()
+                self.assertEqual(out, str(install))
+                self.assertTrue(mac_app.is_current(app))
+                (install / "VERSION").write_text("2.1.0")
+                self.assertFalse(mac_app.is_current(app))
+                app2 = mac_app.create()
+                self.assertEqual(plistlib.loads((app2 / "Contents" / "Info.plist").read_bytes())
+                                 ["CFBundleShortVersionString"], "2.1.0")
+            finally:
+                sys.platform, mac_app.HERE, Path.home, mac_app.target_folder = old
+
+
+class UpdaterTests(unittest.TestCase):
+    def _zip(self, folder, version, files, top='BankTools/'):
+        import zipfile
+        z = Path(folder) / f'BankTools_{version}.zip'
+        with zipfile.ZipFile(z, 'w') as zf:
+            zf.writestr(top + 'VERSION', version + '\n')
+            for name, content in files.items():
+                zf.writestr(top + name, content)
+        return z
+
+    def test_github_release_download_and_custom_readers_kept(self):
+        import hashlib
+        import json
+        import updater
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / 'installed'
+            (app / 'custom_readers').mkdir(parents=True)
+            (app / 'VERSION').write_text('2.0.0')
+            (app / 'BankTools.py').write_text('old')
+            (app / 'custom_readers' / 'my_bank.py').write_text('reader created with Claude')
+            (app / 'library').mkdir()
+            (app / 'library' / 'index.json').write_text('{}')
+            z = self._zip(folder, '2.1.0', {'BankTools.py': 'new'})
+            data = z.read_bytes()
+            files = {
+                updater.API_LATEST: json.dumps({'tag_name': 'v2.1.0', 'body': 'Faster.', 'html_url': 'page',
+                                                'assets': [{'name': 'BankTools_2.1.0.zip', 'browser_download_url': 'Z'},
+                                                           {'name': 'BankTools_2.1.0.zip.sha256',
+                                                            'browser_download_url': 'S'}]}).encode(),
+                'Z': data, 'S': (hashlib.sha256(data).hexdigest() + '  BankTools_2.1.0.zip\n').encode()}
+            fetch = lambda url, **k: files[url]  # noqa: E731
+            release = updater.update_available(fetch, app)
+            self.assertEqual((release['version'], release['notes']), ('2.1.0', 'Faster.'))
+            got = updater.download_release(release, app, fetch)
+            updater.install_update(got, app, log=lambda s: None, run_pip=False)
+            self.assertEqual((app / 'BankTools.py').read_text(), 'new')
+            self.assertEqual((app / 'custom_readers' / 'my_bank.py').read_text(), 'reader created with Claude')
+            self.assertTrue((app / 'library' / 'index.json').exists())
+            self.assertIsNone(updater.update_available(fetch, app))          # now up to date
+            files['S'] = b'0' * 64 + b'  BankTools_2.1.0.zip'                  # damaged download
+            with self.assertRaisesRegex(updater.UpdateError, 'damaged'):
+                updater.download_release(release, app, fetch)
+            files[updater.API_LATEST] = json.dumps({'tag_name': 'v3.0.0', 'assets': []}).encode()
+            with self.assertRaisesRegex(updater.UpdateError, 'no BankTools ZIP'):
+                updater.latest_release(fetch)
+
+    def test_update_keeps_local_data(self):
+        import updater
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / 'installed'
+            (app / 'bancos').mkdir(parents=True)
+            (app / 'VERSION').write_text('1.0.0')
+            (app / 'BankTools.py').write_text('old')
+            (app / 'bancos' / 'old_bank.py').write_text('old bank')
+            (app / 'requirements.txt').write_text('openpyxl')
+            (app / '.venv').mkdir()
+            (app / '.venv' / 'marker').write_text('libraries')
+            (app / 'output').mkdir()
+            (app / 'output' / 'result.csv').write_text('client data')
+            (app / 'allowed_words.txt').write_text('mycolumn')
+            z = self._zip(folder, '1.1.0', {'BankTools.py': 'new', 'bancos/new_bank.py': 'new bank',
+                                            'requirements.txt': 'openpyxl', 'allowed_words.txt': '# empty',
+                                            'output/should_not_be_copied.txt': 'x'})
+            self.assertEqual(updater.inspect_update(z), ('1.1.0', 'BankTools/'))
+            log = []
+            self.assertEqual(updater.install_update(z, app, log.append, run_pip=False), '1.1.0')
+            self.assertEqual((app / 'VERSION').read_text().strip(), '1.1.0')
+            self.assertEqual((app / 'BankTools.py').read_text(), 'new')
+            self.assertTrue((app / 'bancos' / 'new_bank.py').exists())
+            self.assertFalse((app / 'bancos' / 'old_bank.py').exists())        # removed in new version
+            self.assertEqual((app / '.venv' / 'marker').read_text(), 'libraries')
+            self.assertEqual(sorted(p.name for p in (app / 'output').iterdir()), ['result.csv'])
+            self.assertEqual((app / 'allowed_words.txt').read_text(), 'mycolumn')
+            backups = [p for p in (app / 'backups').iterdir()]
+            self.assertEqual(len(backups), 1)
+            self.assertEqual((backups[0] / 'BankTools.py').read_text(), 'old')
+            self.assertIn('Libraries unchanged: nothing to install.', log)
+
+    def test_rejects_bad_packages(self):
+        import updater, zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder) / 'other.zip'
+            with zipfile.ZipFile(other, 'w') as zf:
+                zf.writestr('photo.jpg', 'x')
+            with self.assertRaisesRegex(ValueError, 'not a BankTools package'):
+                updater.inspect_update(other)
+            evil = self._zip(folder, '9.9.9', {'../../evil.py': 'x', 'BankTools.py': 'x'})
+            with self.assertRaisesRegex(ValueError, 'Unsafe path'):
+                updater.inspect_update(evil)
+            self.assertGreater(updater.version_tuple('1.10.0'), updater.version_tuple('1.9.3'))
+
+
+class StatementTests(unittest.TestCase):
+    def test_adcb_pdf_to_csv(self):
+        try:
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            self.skipTest('reportlab not installed (only needed for this test)')
+        import statements
+        with tempfile.TemporaryDirectory() as folder:
+            pdf = Path(folder) / 'ADCB_Jan2022.pdf'
+            c = canvas.Canvas(str(pdf))
+            c.setFont('Courier', 8)
+            lines = ['Statement of Account',
+                     'Date        Description              Chq/Ref No  Value Date   Debit      Credit      Balance',
+                     '01/01/2022  BALANCE B/F                          01/01/2022   0.00       0.00     10,000.00',
+                     '05/01/2022  INWARD REMITTANCE FROM ACME          05/01/2022   0.00   2,500.00     12,500.00',
+                     '20/01/2022  OUTWARD TRANSFER TO SUPPLIER, INC    20/01/2022 1,200.00     0.00     11,300.00',
+                     '31/01/2022  CLOSING BALANCE                      31/01/2022                       11,300.00']
+            for i, t in enumerate(lines):
+                c.drawString(30, 800 - 12 * i, t)
+            c.save()
+            log = []
+            ok, bad = statements.convert([pdf], Path(folder) / 'out', log.append)
+            self.assertEqual((ok, bad), (1, 0), '\n'.join(log))
+            data = (Path(folder) / 'out' / 'ADCB_Jan2022.csv').read_bytes()
+            self.assertEqual(data, b'Date,Description,Amount\r\n05/01/2022,INWARD REMITTANCE FROM ACME,2500.00\r\n'
+                                   b'20/01/2022,"OUTWARD TRANSFER TO SUPPLIER, INC",-1200.00\r\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

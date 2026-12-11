@@ -1,0 +1,225 @@
+"""Lector de extractos HSBC Hong Kong (Premier / Advance "Statement", PDF digital). Reglas, sin IA.
+
+Estructura ("... Account Transaction History"), una tabla por cuenta:
+    HKD Savings                                                        <- título (cuenta)
+    Date  Transaction Details             Deposit  Withdrawal  Balance
+    8 Dec B/F BALANCE                                         52,557.23
+    13 Dec CREDIT CARD PAYMENT                                         <- sin importes...
+          4500123412341234                           953.10   51,604.13  <- ...van en la línea siguiente
+    31 Dec CREDIT INTEREST                  0.01              51,604.14
+  Cuentas en divisa ("Foreign Currency Savings"): una columna más con la moneda, que solo aparece
+  en la primera fila de cada moneda:
+    CCY Date Transaction Details          Deposit  Withdrawal  Balance
+    USD 8 Dec B/F BALANCE                                    2,677,429.23
+        31 Dec CREDIT INTEREST               9.20             2,677,438.43
+    EUR 8 Dec B/F BALANCE                                        0.94
+  -> una cuenta (un CSV) por moneda.
+- Las fechas no llevan año: se toma de la fecha del extracto ("9 January 2021"); un mes posterior
+  al del extracto es del año anterior (diciembre en un extracto de enero).
+- Signo: si hay saldo, el que cuadra con el saldo anterior; si no, la columna (Deposit/Withdrawal)
+  según la posición del importe bajo la cabecera.
+- Saldo de cierre = último saldo de la tabla (este extracto no tiene fila C/F).
+"""
+
+import re
+from decimal import Decimal
+
+from .comun import TOLERANCIA, Extracto, Movimiento, leer_importe, limpiar
+
+NOMBRE = "HSBC Hong Kong"
+# Lectores creados con Claude que este lector sustituye (se dejan de usar aunque sigan en custom_readers)
+SUSTITUYE = ("HSBC Hong Kong (Statement of Account)",)
+
+MESES = {m: i for i, m in enumerate(
+    ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"], start=1)}
+MESES_LARGOS = {m: i for i, m in enumerate(
+    ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER",
+     "OCTOBER", "NOVEMBER", "DECEMBER"], start=1)}
+
+RE_CABECERA = re.compile(r"^(?P<pre>\s*(?:(?P<ccy>\S+)\s+)?)Date\s+Transaction\s+Details\s+Deposit\s+"
+                         r"Withdrawal\s+Balance\s*$", re.I)
+RE_FECHA_EXTRACTO = re.compile(r"^\s*(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s*$")
+RE_FILA = re.compile(r"^\s*(?:(?P<cur>[A-Z]{3})\s+)?(?P<d>\d{1,2})\s+(?P<m>[A-Za-z]{3})\b\s*(?P<resto>.*)$")
+RE_IMP = re.compile(r"(?<!\S)-?[\d,]*\d\.\d{2}(?:DR)?(?!\S)")
+RE_BF = re.compile(r"B/F\s+BALANCE|BALANCE\s+B/F|BROUGHT\s+FORWARD", re.I)
+RE_CF = re.compile(r"C/F\s+BALANCE|BALANCE\s+C/F|CARRIED\s+FORWARD", re.I)
+RE_FIN = re.compile(r"Total\s+Relationship\s+Balance|Important\s+Notice|^\s*The\s+\S+\s+and\s+\S+\s+Banking",
+                    re.I)
+
+
+def detectar(texto: str) -> bool:
+    return ("HSBC" in texto.upper() and re.search(r"B/F\s+BALANCE", texto, re.I) is not None
+            and re.search(r"Date\s+Transaction\s+Details\s+Deposit\s+Withdrawal\s+Balance", texto, re.I)
+            is not None)
+
+
+def _importe(tok: str) -> Decimal:
+    if tok.upper().endswith("DR"):
+        return -leer_importe(tok[:-2])
+    return leer_importe(tok)
+
+
+def _fecha_extracto(lineas):
+    for l in lineas:
+        m = RE_FECHA_EXTRACTO.match(l)
+        if m and m.group(2).upper() in MESES_LARGOS:
+            return int(m.group(3)), MESES_LARGOS[m.group(2).upper()]
+    return None, None
+
+
+def _titulo(linea: str) -> str:
+    t = limpiar(re.sub(r"\(?continued\)?", "", linea, flags=re.I))
+    return t
+
+
+def leer(lineas: list[str], ruta_pdf=None):
+    anio, mes_ext = _fecha_extracto(lineas)
+    cuentas: dict[str, Extracto] = {}
+    orden: list[str] = []
+    titulo = ""               # cuenta de la tabla actual
+    cols = None               # posición (fin) de las columnas Deposit, Withdrawal, Balance
+    sangria = 0               # columna donde empieza "Date": la descripción continúa más a la derecha
+    con_moneda = False        # tabla de divisas (columna CCY)
+    moneda = ""
+    pendiente = None          # fila con fecha cuyos importes van en una línea posterior
+    ultimo = None             # último movimiento (para añadir líneas de descripción)
+    previa = ""
+    pagina = 0
+    avisos: list[str] = []
+    if anio is None:
+        avisos.append("Statement date (year) not found.")
+
+    def cuenta_actual() -> Extracto:
+        nombre = f"{titulo} {moneda}".strip() if con_moneda else titulo
+        if nombre not in cuentas:
+            cuentas[nombre] = Extracto(banco=NOMBRE, cuenta=nombre or "Account")
+            orden.append(nombre)
+        return cuentas[nombre]
+
+    def fecha(d: int, mes_txt: str) -> str:
+        mes = MESES.get(mes_txt.upper())
+        if mes is None or anio is None:
+            return f"{d:02d}/{mes_txt}/????"
+        y = anio - 1 if (mes_ext and mes > mes_ext) else anio
+        return f"{d:02d}/{mes:02d}/{y}"
+
+    def cerrar(fila, importes, donde):
+        """fila = (fecha, descripción, moneda); importes = [(token, fin de columna)]."""
+        ext = cuenta_actual()
+        dep = ret = saldo = None
+        for tok, fin in importes:
+            dist = [abs(fin - c) for c in cols]
+            k = dist.index(min(dist))
+            valor = _importe(tok)
+            if k == 0:
+                dep = valor
+            elif k == 1:
+                ret = valor
+            else:
+                saldo = valor
+        if len(importes) >= 2:
+            # importe + saldo: el último número es siempre el saldo (aunque las columnas se muevan)
+            tok, fin = importes[0]
+            dist = [abs(fin - c) for c in cols[:2]]
+            dep, ret = (_importe(tok), None) if dist[0] <= dist[1] else (None, _importe(tok))
+            saldo = _importe(importes[-1][0])
+        if len(importes) == 1 and saldo is None and RE_BF.search(fila[1]):
+            saldo, dep, ret = (dep if dep is not None else ret), None, None
+        if RE_BF.search(fila[1]):
+            if saldo is None:
+                ext.avisos.append(f"{donde}: B/F BALANCE without amount.")
+                return None
+            if not ext.movimientos and ext.saldo_inicial is None:
+                ext.saldo_inicial = saldo
+            ext.saldo_final = saldo
+            return None
+        if RE_CF.search(fila[1]):
+            if saldo is not None:
+                ext.saldo_final = saldo
+            return None
+        importe = dep if dep is not None else (-ret if ret is not None else None)
+        if importe is None:
+            ext.avisos.append(f"{donde}: transaction without amount ({fila[1]}).")
+            return None
+        importe = abs(importe) if dep is not None else -abs(importe)
+        previo = ext.movimientos[-1].saldo if ext.movimientos else ext.saldo_inicial
+        if saldo is not None and previo is not None:
+            # el signo que cuadra con el saldo (por si la columna se ha leído desplazada)
+            if abs(previo + importe - saldo) > TOLERANCIA and abs(previo - importe - saldo) <= TOLERANCIA:
+                importe = -importe
+        if saldo is None and previo is not None:
+            saldo = None          # el banco no da saldo en esa fila: no se inventa
+        mov = Movimiento(fila[0], limpiar(fila[1]), importe, saldo, donde)
+        ext.movimientos.append(mov)
+        if saldo is not None:
+            ext.saldo_final = saldo
+        return mov
+
+    for n, linea in enumerate(lineas, start=1):
+        if linea.startswith("====="):
+            mp = re.search(r"(\d+)", linea)
+            pagina = int(mp.group(1)) if mp else pagina + 1
+            ultimo, cols = None, None
+            continue
+        if not linea.strip():
+            ultimo = None
+            continue
+        donde = f"Page {pagina}, line {n}"
+        mh = RE_CABECERA.match(linea)
+        if mh:
+            con_moneda = bool(mh.group("ccy")) and mh.group("ccy").lower() != "date"
+            t = _titulo(previa)
+            if t and not re.search(r"\d{3,}|Page\s+\d|Number|Branch", t, re.I):
+                titulo = t
+            fin = lambda palabra: re.search(palabra, linea, re.I).end()  # noqa: E731
+            cols = (fin(r"Deposit"), fin(r"Withdrawal"), fin(r"Balance"))
+            sangria = len(mh.group("pre"))
+            moneda, pendiente, ultimo = "", None, None
+            previa = linea
+            continue
+        previa = linea
+        if cols is None:
+            continue
+        if RE_FIN.search(linea):
+            cols, pendiente, ultimo = None, None, None
+            continue
+
+        encontrados = [m for m in RE_IMP.finditer(linea) if m.start() > cols[0] - 25]
+        importes = [(m.group(), m.end()) for m in encontrados]
+        texto = linea[:encontrados[0].start()] if encontrados else linea
+
+        mf = RE_FILA.match(texto)
+        if mf and mf.group("m").upper() in MESES and (mf.group("cur") is None or con_moneda):
+            if pendiente:
+                avisos.append(f"{pendiente[3]}: transaction without amount ({pendiente[1]}).")
+            if mf.group("cur"):
+                moneda = mf.group("cur")
+            fila = (fecha(int(mf.group("d")), mf.group("m")), mf.group("resto"), moneda, donde)
+            if importes:
+                ultimo = cerrar(fila, importes, donde)
+                pendiente = None
+            else:
+                pendiente, ultimo = fila, None
+            continue
+
+        if pendiente:                       # descripción + importes de la fila pendiente
+            fila = (pendiente[0], pendiente[1] + " " + texto, pendiente[2], pendiente[3])
+            if importes:
+                ultimo = cerrar(fila, importes, pendiente[3])
+                pendiente = None
+            else:
+                pendiente = fila
+            continue
+        if ultimo is not None and not importes and len(linea) - len(linea.lstrip()) > sangria + 2:
+            ultimo.descripcion = limpiar(ultimo.descripcion + " " + linea)
+
+    resultado = []
+    for nombre in orden:
+        ext = cuentas[nombre]
+        ext.avisos = avisos + ext.avisos if ext.movimientos else ext.avisos
+        resultado.append(ext)
+    if not resultado:
+        e = Extracto(banco=NOMBRE)
+        e.avisos.append("No account tables found.")
+        return [e]
+    return resultado
