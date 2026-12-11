@@ -92,11 +92,23 @@ class LibraryTab(ttk.Frame):
                              self.search.get())
         import bank_registry
         problems = bank_registry.problems()
+        # whole accounts (for the Check column), from ONE read of the index (2.2.1)
+        everything = self.lib.entries()
+        position = {e["id"]: i for i, e in enumerate(everything)}
+        self._by_account = {}
+        for e in everything:
+            self._by_account.setdefault((e["bank"], e["account"]), []).append(e)
+
+        def entries_of(key, children):
+            """Same as library.select(key) (index order), without reading the index again."""
+            if self.search.get().strip():           # hidden entries of the node count too
+                return [e for e in everything if self.lib._matches(e, key)]
+            return sorted(self.lib.leaves(children), key=lambda e: position.get(e["id"], 0))
 
         def add(parent, items):
             nodes = []
             for label, key, children in items:
-                chosen = [key] if not children else self.lib.select(key)
+                chosen = [key] if not children else entries_of(key, children)
                 info = {"#0": label.lower(), "rows": sum(e["rows"] for e in chosen),
                         "net": sum(D(e["net"]) for e in chosen), "period": min(e["first"] for e in chosen),
                         "last": max(e["last"] for e in chosen),
@@ -154,7 +166,7 @@ class LibraryTab(ttk.Frame):
         for bank, account in accounts:
             entries = [e for e in chosen if e["bank"] == bank and e["account"] == account]
             if "account" in key and "year" not in key and "month" not in key:
-                entries = self.lib.select({"bank": bank, "account": account})
+                entries = self._by_account.get((bank, account), entries)
             gap = self.lib.missing_months(entries) if "month" not in key else []
             failed = [p for p in problems if p.get("bank") == bank and account in p.get("accounts", [])]
             if gap or failed:

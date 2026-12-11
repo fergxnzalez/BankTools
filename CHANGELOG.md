@@ -1,5 +1,10 @@
 # BankTools – changes
 
+## 2.2.1
+- Library: much faster with many statements. The library index is read once and kept in memory (read
+  again only when it changes), instead of once for every line of the Library window. The difference is
+  biggest with the library on a network or cloud drive.
+
 ## 2.2.0
 - New look: sidebar on the left (with a red number when there are Problems), rounded buttons, fields and
   cards, cleaner tables and drawn icons that look the same on Mac and Windows.

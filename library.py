@@ -14,6 +14,7 @@ date, in the accounting format (Date,Description,Amount, CRLF, UTF-8): one file 
 """
 from __future__ import annotations
 
+import copy
 import csv
 import datetime as dt
 import hashlib
@@ -77,14 +78,39 @@ def set_root(new: Path, move=True) -> str:
     return f"Library folder: {new}"
 
 
-def load() -> dict:
+# The index is read once and kept in memory (2.2.1): it is read again only when index.json changes
+# (other size or modification time, e.g. another computer changed a shared library) or after save().
+# Before, every node of the Library window read it again (157 reads for 60 statements; very slow
+# with the library on a network or cloud drive).
+_cache: dict = {"key": None, "data": None}
+
+
+def _index_key(path: Path):
     try:
-        data = json.loads((root() / "index.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        data = {}
-    data.setdefault("entries", [])
-    data.setdefault("assigned", {})       # statement (sha1|bank|account read) -> account chosen by the user
-    return data
+        st = path.stat()
+    except OSError:
+        return (str(path), None, None)
+    return (str(path), st.st_mtime_ns, st.st_size)
+
+
+def _read_index() -> dict:
+    """The index as it is in memory: do NOT change it (use load() to change and save())."""
+    path = root() / "index.json"
+    key = _index_key(path)
+    if _cache["key"] != key or _cache["data"] is None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        data.setdefault("entries", [])
+        data.setdefault("assigned", {})   # statement (sha1|bank|account read) -> account chosen by the user
+        _cache["key"], _cache["data"] = key, data
+    return _cache["data"]
+
+
+def load() -> dict:
+    """A copy of the index that can be changed and then saved with save()."""
+    return copy.deepcopy(_read_index())
 
 
 def save(data: dict) -> None:
@@ -92,6 +118,7 @@ def save(data: dict) -> None:
     tmp = root() / "index.json.tmp"
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     tmp.replace(root() / "index.json")
+    _cache["key"], _cache["data"] = None, None
 
 
 def safe_name(text: str) -> str:
@@ -136,7 +163,7 @@ def _read_rows(path: Path) -> list[dict]:
 
 def account_for(digest: str, bank: str, account: str) -> str:
     """The account a statement belongs to: the one the user chose for it, if any."""
-    return load()["assigned"].get(f"{digest}|{bank}|{account}", account)
+    return _read_index()["assigned"].get(f"{digest}|{bank}|{account}", account)
 
 
 def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | None = None) -> list[dict]:
@@ -199,7 +226,7 @@ def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | N
 def entries(text: str = "") -> list[dict]:
     """All entries; with text, only those whose bank, account or statement name contains it."""
     text = text.lower().strip()
-    out = load()["entries"]
+    out = [dict(e) for e in _read_index()["entries"]]
     if text:
         out = [e for e in out if text in f"{e['bank']} {e['account']} {e['source']} {e['year']}-{e['month']:02d} "
                                           f"{' '.join(e.get('tags', []))}".lower()]
@@ -254,11 +281,19 @@ def _matches(e: dict, filters: dict) -> bool:
 
 def select(filters: dict) -> list[dict]:
     """Entries matching {'bank', 'account', 'year', 'month', 'tag'} (missing = any)."""
-    return [e for e in load()["entries"] if _matches(e, filters)]
+    return [dict(e) for e in _read_index()["entries"] if _matches(e, filters)]
+
+
+def leaves(children: list) -> list[dict]:
+    """The entries under a node of tree() (its leaves), without reading the index again."""
+    out = []
+    for _label, key, sub in children:
+        out.extend(leaves(sub) if sub else [key])
+    return out
 
 
 def accounts() -> list[tuple[str, str]]:
-    return sorted({(e["bank"], e["account"]) for e in load()["entries"]}, key=lambda x: (x[0].lower(), x[1].lower()))
+    return sorted({(e["bank"], e["account"]) for e in _read_index()["entries"]}, key=lambda x: (x[0].lower(), x[1].lower()))
 
 
 # ------------------------------------------------------------------ export (one file per account)
@@ -360,7 +395,7 @@ def missing_months(chosen: list[dict]) -> list[str]:
 
 
 def all_tags() -> list[str]:
-    return sorted({t for e in load()["entries"] for t in e.get("tags", [])}, key=str.lower)
+    return sorted({t for e in _read_index()["entries"] for t in e.get("tags", [])}, key=str.lower)
 
 
 def set_tags(chosen: list[dict], tags, mode: str = "add") -> int:
@@ -431,7 +466,7 @@ def _clean_empty(base: Path) -> None:
 
 
 def summary() -> str:
-    data = load()["entries"]
+    data = _read_index()["entries"]
     if not data:
         return "Empty: convert statements and they are stored here."
     n_accounts = len({(e["bank"], e["account"]) for e in data})

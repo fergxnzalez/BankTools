@@ -516,6 +516,28 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual([lab for lab, _k, _c in lib.tree('tag')], [lib.NO_TAG])
         self.assertEqual(len(lib.entries('client a')), 0)
 
+    def test_index_read_once_and_reread_when_changed(self):
+        import json as _json
+        lib = self.lib
+        lib.add_statement('HSBC', 'X', self.moves(('05/01/2022', 'B', '2.00')), self.pdf('a.pdf', b'1'))
+        lib.entries()
+        reads = []
+        real = Path.read_text
+        Path.read_text = lambda p, *a, **k: (reads.append(p.name), real(p, *a, **k))[1]
+        try:
+            for _ in range(20):
+                lib.select({'bank': 'HSBC'})
+            self.assertEqual(reads.count('index.json'), 0)           # kept in memory
+            e = lib.entries()[0]
+            e['account'] = 'changed by the caller'                     # a copy: the index is not touched
+            self.assertEqual(lib.entries()[0]['account'], 'X')
+            data = _json.loads(real(lib.root() / 'index.json', encoding='utf-8'))
+            data['entries'][0]['account'] = 'Other computer'            # changed outside (shared library)
+            (lib.root() / 'index.json').write_text(_json.dumps(data), encoding='utf-8')
+            self.assertEqual(lib.accounts(), [('HSBC', 'Other computer')])
+        finally:
+            Path.read_text = real
+
     def test_move_library(self):
         lib = self.lib
         lib.add_statement('HSBC', 'X', self.moves(('05/01/2022', 'B', '2.00')), self.pdf('a.pdf', b'1'))
