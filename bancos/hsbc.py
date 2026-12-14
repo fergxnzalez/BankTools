@@ -58,6 +58,9 @@ RE_CF = re.compile(r"C/F\s*BALANCE|BALANCE\s*C/F|CARRIED\s*FORWARD", re.I)
 RE_FIN = re.compile(r"Total\s*Relationship\s*Balance|Im\s?portant\s*Notice|^\s*Time\s*Deposits?\s*$|"
                     r"^\s*Deposit\s*Currency|^\s*The\s*\S+?\s*and\s*\S+?\s*Banking",
                     re.I)
+# Título del apartado "Time Deposits" (nunca se lee): en minúsculas como título, no "TIME DEPOSIT
+# INTEREST" (descripción de una operación de la cuenta de ahorro, que sí cuenta)
+RE_TIME_DEPOSIT = re.compile(r"^\s*(?:HKD\s*|Foreign\s*Currency\s*)?Time\s?Deposits?\s*(?:\(?\s*continued\s*\)?)?\s*$")
 
 
 def detectar(texto: str) -> bool:
@@ -101,6 +104,7 @@ def leer(lineas: list[str], ruta_pdf=None):
     ultima_fila = None        # fecha y moneda de la última fila con fecha (varias operaciones por fecha)
     suelto: list[str] = []    # líneas sin fecha ni importes tras una operación cerrada
     previa = ""
+    en_plazo = False          # dentro del apartado Time Deposits (no cuenta nunca)
     pagina = 0
     avisos: list[str] = []
     if anio is None:
@@ -193,11 +197,23 @@ def leer(lineas: list[str], ruta_pdf=None):
             ultimo = None
             continue
         donde = f"Page {pagina}, line {n}"
+        if RE_TIME_DEPOSIT.match(linea):
+            # apartado Time Deposits: no se lee nada hasta la tabla de otra cuenta
+            soltar()
+            en_plazo, cols, pendiente, ultimo, ultima_fila = True, None, None, None, None
+            previa = linea
+            continue
         mh = RE_CABECERA.match(linea)
         if mh:
             con_moneda = bool(mh.group("ccy")) and mh.group("ccy").lower() != "date"
             t = _titulo(previa)
-            if t and not re.search(r"\d{3,}|Page\s+\d|Number|Branch", t, re.I):
+            nuevo = (t and not re.search(r"\d{3,}|Page\s+\d|Number|Branch", t, re.I)
+                     and not re.search(r"Time\s?Deposit", t, re.I))
+            if en_plazo and not nuevo:
+                previa = linea          # tabla del apartado Time Deposits (sigue en otra página)
+                continue
+            en_plazo = False
+            if nuevo:
                 titulo = t
             fin = lambda palabra: re.search(palabra, linea, re.I).end()  # noqa: E731
             cols = (fin(_DEP), fin(_WD), fin(_BAL))

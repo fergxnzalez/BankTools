@@ -25,7 +25,20 @@ def recargar() -> None:
                       if getattr(b, "NOMBRE", "").removesuffix(" (custom)") not in SUSTITUIDOS]
     # Un lector de serie corregido con Claude (mismo NOMBRE) sustituye al de serie
     corregidos = {getattr(b, "NOMBRE", "").removesuffix(" (custom)") for b in personalizados}
-    BANCOS[:] = personalizados + [b for b in DE_SERIE if b.NOMBRE not in corregidos]
+    # Cuentas HSBC Premier / Advance (3.0.2): el lector de serie va ANTES que los creados con Claude
+    # ("HSBC Premier", "HSBC Premier Account"...), que se saltaban filas sin saldo (430 / -430 el mismo
+    # día: el saldo cuadra igual) o metían la tabla de Time Deposits. Si el de serie no cuadra con un
+    # PDF, se sigue usando el creado con Claude (statements.convert_file prueba todos en orden).
+    try:
+        from account_names import _hsbc_deposits
+    except ImportError:
+        _hsbc_deposits = lambda nombre: False  # noqa: E731
+    detras = [b for b in personalizados if _hsbc_deposits(getattr(b, "NOMBRE", "").removesuffix(" (custom)"))
+              and hsbc.NOMBRE not in corregidos]
+    delante = [b for b in personalizados if b not in detras]
+    serie = [b for b in DE_SERIE if b.NOMBRE not in corregidos]
+    i = serie.index(hsbc) + 1 if hsbc in serie else len(serie)
+    BANCOS[:] = delante + serie[:i] + detras + serie[i:]
 
 
 recargar()

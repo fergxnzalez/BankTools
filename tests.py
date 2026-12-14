@@ -484,6 +484,20 @@ class LibraryTests(unittest.TestCase):
         [res] = lib.export(lib.select({'bank': 'HSBC', 'year': 2022, 'month': 2}), out)
         self.assertEqual((res['rows'], res['file'].name), (1, 'HSBC_HKD Savings_2022-02.csv'))
 
+    def test_stored_hsbc_time_deposits_are_removed(self):
+        lib = self.lib
+        real = lib._names
+        lib._names = lambda b, a: (b, a)                   # stored by an older version
+        try:
+            lib.add_statement('HSBC Premier', 'USD', self.moves(('05/01/2022', 'A', '1.00')), self.pdf('Jan.pdf', b'%PDF jan'))
+            lib.add_statement('HSBC Premier', 'Time Deposits USD', self.moves(('05/01/2022', 'T', '9.00')),
+                              self.pdf('Jan.pdf', b'%PDF jan'))
+        finally:
+            lib._names = real
+        self.assertEqual(lib.tidy_names(), 1)
+        self.assertEqual([e['account'] for e in lib.entries()], ['USD'])
+        self.assertTrue((lib.root() / lib.entries()[0]['pdf']).exists())
+
     def test_same_hsbc_accounts_from_different_readers_are_joined(self):
         import account_names as an
         self.assertEqual(an.bank('HSBC Premier Account'), 'HSBC Premier')
@@ -1061,6 +1075,76 @@ class HsbcGluedTextTests(unittest.TestCase):
                          [('CREDIT CARD PAYMENT 4500111122223333', D('-1000.00')), ('CREDIT INTEREST', D('10.00')),
                           ('CASH REBATE 3101 CREDIT AS REBATE', D('5.00')),
                           ('POS HKD (17MAR24)S SAMPLE SHOP', D('-500.00'))])
+
+    def test_rows_without_balance_that_cancel_out_and_time_deposits(self):
+        """430.00 in and 430.00 out the same day (no balance on those rows) are both kept; the Time
+        Deposits section (also with a transaction table) is never read."""
+        from bancos import hsbc
+        from bancos.comun import comprobar
+        lines = """===== PAGE 1 =====
+          MR JOHN SAMPLE                           Number :         123-456789-833
+          www.hsbc.com.hk
+                                                                    28 March 2024
+          HKD Savings
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          6 Mar B/F BALANCE                                         10,000.00
+          12 Mar FUND TRANSFER SAMPLE           430.00
+                 FUND TRANSFER SAMPLE                     430.00
+                 PAYMENT SHOP                             300.00     9,700.00
+          20 Mar FUND TRANSFER
+                 SAMPLE REF 1                   430.00
+                 FUND TRANSFER
+                 SAMPLE REF 1                             430.00
+          21 Mar CREDIT INTEREST                  1.00               9,701.00
+          Time Deposits
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          6 Mar B/F BALANCE                                        162,000.00
+          15 Mar TIME DEPOSIT PLACEMENT       50,000.00             212,000.00
+===== PAGE 2 =====
+          Time Deposits (continued)
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          25 Mar MATURITY                                50,000.00  162,000.00
+          HKD Current
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          6 Mar B/F BALANCE                                          1,000.00
+          18 Mar TIME DEPOSIT INTEREST            5.00               1,005.00""".splitlines()
+        result = {e.cuenta: e for e in hsbc.leer(lines)}
+        self.assertEqual(list(result), ['HKD Savings', 'HKD Current'])
+        sav = result['HKD Savings']
+        self.assertEqual(comprobar(sav), [])
+        self.assertEqual([m.importe for m in sav.movimientos],
+                         [D('430.00'), D('-430.00'), D('-300.00'), D('430.00'), D('-430.00'), D('1.00')])
+        self.assertEqual([m.importe for m in result['HKD Current'].movimientos], [D('5.00')])
+
+    def test_time_deposit_accounts_are_left_out_and_not_joined(self):
+        import account_names as an
+        import statements
+        from bancos.comun import Extracto
+        self.assertEqual(an.account('HSBC Premier', 'Time Deposit USD'), 'Time Deposit USD')
+        self.assertTrue(an.is_time_deposit('HSBC Premier Account', 'Time Deposits USD'))
+        self.assertFalse(an.is_time_deposit('HSBC Premier', 'USD'))
+        self.assertFalse(an.is_time_deposit('Standard Chartered', 'Time Deposit'))
+
+        class Reader:
+            NOMBRE = 'HSBC Premier (custom)'
+        result = [Extracto(banco='HSBC Premier', cuenta='USD'), Extracto(banco='HSBC Premier', cuenta='Time Deposit USD')]
+        self.assertEqual([e.cuenta for e in statements._without_time_deposits(Reader, result)], ['USD'])
+
+    def test_builtin_hsbc_reader_goes_before_hsbc_readers_made_with_claude(self):
+        import types
+        from unittest import mock
+        import bancos
+        custom = [types.SimpleNamespace(NOMBRE=n) for n in
+                  ('HSBC Premier (custom)', 'HSBC Premier Account (custom)', 'HSBC Credit Card (custom)', 'Other (custom)')]
+        try:
+            with mock.patch('claude_reader.load_custom_readers', return_value=custom):
+                bancos.recargar()
+                order = list(bancos.BANCOS)
+        finally:
+            bancos.recargar()
+        self.assertEqual(order[:2], [custom[2], custom[3]])
+        i = order.index(bancos.hsbc)
+        self.assertEqual(order[i + 1:i + 3], [custom[0], custom[1]])
 
     def test_kerned_words_are_not_split(self):
         """A normal PDF (with spaces) whose letters have small gaps ('W' 'ithdrawal') stays as it is."""

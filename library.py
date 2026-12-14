@@ -176,6 +176,15 @@ def tidy_names() -> int:
     different readers, under "HSBC Premier" and "HSBC Premier Account") are joined under one name.
     Names the user chose (Rename account) are kept. Returns how many entries were changed."""
     current = _read_index()
+    try:
+        import account_names
+        plazo = [e for e in current["entries"]
+                 if account_names.is_time_deposit(e["bank"], e.get("read_as", e["account"]))]
+    except ImportError:
+        plazo = []
+    if plazo:                  # HSBC time deposits are never an account (3.0.2): stored ones are removed
+        remove(plazo)
+        current = _read_index()
     todo = []
     for e in current["entries"]:
         read_as = e.get("read_as", e["account"])
@@ -183,7 +192,7 @@ def tidy_names() -> int:
         if (bank, new_read) != (e["bank"], read_as):
             todo.append(e["id"])
     if not todo:
-        return 0
+        return len(plazo)
     data = load()
     base = root()
     ids = set(todo)

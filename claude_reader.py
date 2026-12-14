@@ -478,6 +478,11 @@ Rules for the output:
   fill Movimiento.saldo when there is a running balance: they are used to check the result.
   If totals are shown, set total_retiros / total_ingresos.
 - Do not output opening/closing/brought-forward rows as transactions.
+- EVERY row with an amount is a transaction, also when its Balance column is empty (several
+  transactions on the same date often show the balance only on the last one) and also when a
+  deposit and a withdrawal of the same amount cancel out (e.g. 430.00 in and 430.00 out).
+- Time deposit / fixed deposit sections (e.g. "Time Deposits": principal, interest rate, maturity)
+  are NOT accounts and NOT transactions: skip them completely.
 - Multi-line descriptions: join them. Skip page headers, footers and legal text.
 - If something cannot be understood, add an English message to Extracto.avisos (this blocks the CSV)
   rather than guessing.

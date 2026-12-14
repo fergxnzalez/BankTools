@@ -1,5 +1,16 @@
 # BankTools – changes
 
+## 3.0.2
+- HSBC Premier: the "Time Deposits" section is never converted. Before, its amounts could end up
+  in the USD / EUR / HKD accounts. Time deposits already stored in the Library are removed by itself.
+- HSBC Premier: transactions without a balance are no longer lost (e.g. 430.00 in and 430.00 out
+  on the same day, with the balance only on the next row). The reader that comes with BankTools
+  is now tried first for these statements; readers created with Claude are used only when it
+  does not add up. Convert the HSBC statements again once to fix the ones already stored (they
+  are replaced, not duplicated).
+- Readers created with Claude from now on are told to keep rows without balance and to skip
+  time deposit sections.
+
 ## 3.0.1
 First public version of BankTools 3 (3.0.0 was only a test version).
 - New window. Same six pages (Convert, Library, Viewer, Average balances, Banks, Settings) with a

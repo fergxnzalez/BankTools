@@ -90,6 +90,21 @@ def _problem(path, reason, details, log, bank="", account="", errors_file=None, 
         pass
 
 
+def _without_time_deposits(bank, result, log=None, name=""):
+    """HSBC time deposits (the "Time Deposits" section) are never converted (see account_names)."""
+    import account_names
+    statements = result if isinstance(result, list) else [result]
+    kept = []
+    for ext in statements:
+        account = f"{ext.cuenta or ''} {getattr(ext, 'divisa', '') or ''}"
+        if account_names.is_time_deposit(bank_name(bank), account):
+            if log is not None:
+                log(f"  [LEFT OUT] {name}: {ext.cuenta} (time deposits are not converted)")
+            continue
+        kept.append(ext)
+    return kept if isinstance(result, list) or len(kept) != 1 else kept[0]
+
+
 def _failing_accounts(result) -> tuple[int, int]:
     """(accounts that would NOT get a CSV, accounts that would) - same rules as _save."""
     statements = result if isinstance(result, list) else [result]
@@ -144,7 +159,7 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
         best, tried = None, []
         for bank in candidates:
             try:
-                result = bank.leer(lines, path)
+                result = _without_time_deposits(bank, bank.leer(lines, path), log, path.name)
             except Exception as e:
                 tried.append(f"{bank.NOMBRE}: {type(e).__name__}: {str(e)[:200]}")
                 continue
