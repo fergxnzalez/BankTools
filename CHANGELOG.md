@@ -1,6 +1,7 @@
 # BankTools – changes
 
-## 3.0.0
+## 3.0.1
+First public version of BankTools 3 (3.0.0 was only a test version).
 - New window. Same six pages (Convert, Library, Viewer, Average balances, Banks, Settings) with a
   cleaner, sharper look that is the same on Windows and Mac. Everything still runs on this computer.
 - Drag and drop everywhere: statements on Convert, the Excel file on Average balances, an update ZIP
