@@ -1,4 +1,4 @@
-"""Bank statements (PDF, or the bank's CSV) -> CSV for the accounting program.
+"""Bank statements (PDF, the bank's CSV, or an Excel with one sheet per account) -> CSV for the accounting program.
 100 % local: no internet.
 
 Used from the BankTools window. It can also run on its own:
@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pdfplumber
 
-from bancos import BANCOS, BANCOS_CSV
+from bancos import BANCOS, BANCOS_CSV, BANCOS_EXCEL
 from datetime import datetime
 
 from bancos.comun import Extracto, PasswordRequired, abrir_pdf, archivo_oculto, comprobar, escribir_csv, texto_pagina
@@ -26,7 +26,8 @@ HERE = Path(__file__).resolve().parent
 INPUT = HERE / "input"
 OUTPUT = HERE / "output"
 CACHE = HERE / "cache"
-EXTENSIONS = (".pdf", ".csv")
+EXTENSIONS = (".pdf", ".csv", ".xls", ".xlsx")
+EXCEL = (".xls", ".xlsx")
 
 
 def extract_lines(pdf_path: Path, passwords=()) -> list[str]:
@@ -138,6 +139,20 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
                 return False
             return _save(path, bank, bank.leer_csv(rows), output, log, collect=collect,
                          failed_accounts=failed_accounts)
+        if path.suffix.lower() in EXCEL:
+            from balances import read_excel
+            sheets = read_excel(path)
+            bank = next((b for b in BANCOS_EXCEL if b.detectar_excel(sheets, path)), None)
+            if bank is None:
+                log(f"  [ERROR] {path.name}: Excel layout not recognised. A reader for it is needed.")
+                _problem(path, NOT_RECOGNISED, "Excel layout not recognised (only the HSBC Premier Excel with "
+                                               "one sheet per account: fecha / concepto / debe / haber).", log)
+                return False
+            result = bank.leer_excel(sheets, path)
+            for ext in result:
+                for note in getattr(ext, "notas", []):
+                    log(f"  [NOTE] {path.name}: {note}")
+            return _save(path, bank, result, output, log, collect=collect, failed_accounts=failed_accounts)
 
         try:
             lines = extract_lines(path, passwords)
@@ -381,7 +396,7 @@ def convert(files, output: Path, log=print, passwords=(), failed=None, per_accou
     output.mkdir(parents=True, exist_ok=True)
     files = sorted(Path(f) for f in files if Path(f).suffix.lower() in EXTENSIONS and not archivo_oculto(f))
     if not files:
-        log("No PDF or CSV files selected.")
+        log("No PDF, CSV or Excel files selected.")
         return 0, 0
     log(f"Processing {len(files)} file(s)...\n")
     ok = 0

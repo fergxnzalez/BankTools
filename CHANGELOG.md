@@ -1,5 +1,13 @@
 # BankTools – changes
 
+## 3.0.5
+- Convert now also reads Excel files (.xls / .xlsx) of HSBC Premier accounts with one sheet per
+  account (HKD Savings, HKD Current, EUR, USD...) and the columns fecha / concepto / debe / haber.
+  DEBE is money in, HABER money out; every row is its own transaction (nothing is added together).
+  The "saldo inicial" row is the opening balance, and the totals / SALDOS at the bottom are not
+  transactions. The rows go into the same HSBC Premier accounts as the PDF statements.
+- Add the Excel file in Convert like a PDF (Add files, Add folder or drag and drop).
+
 ## 3.0.4
 - Restart after an update: the old version no longer crashes or stays open (on Mac, Python had to be
   force quit). It now closes by itself and the new version opens. Note: the update TO 3.0.4 still

@@ -29,7 +29,7 @@ DEFAULT_OUTPUT = HERE / "output"
 MODE_FILE = HERE / "output_mode.txt"               # "account" (default) or "statement"
 GROUPS_FILE = HERE / "filter_groups.json"
 CLASSIC_FILE = HERE / "interface_tk.txt"           # exists = open the classic (Tk) window
-PDF_TYPES = ("Bank statements (*.pdf;*.csv)", "PDF (*.pdf)", "CSV (*.csv)")
+PDF_TYPES = ("Bank statements (*.pdf;*.csv;*.xls;*.xlsx)", "PDF (*.pdf)", "CSV (*.csv)", "Excel (*.xls;*.xlsx)")
 
 # PDF passwords typed while BankTools is open: in memory only, never saved or shown.
 PASSWORDS: list[str] = []
@@ -258,7 +258,7 @@ class Api:
         folder = self._dialogs.folder("Select a folder with bank statements")
         return self.describe_files(sorted(str(p) for p in Path(folder).iterdir()) if folder else [])
 
-    def describe_files(self, paths, extensions=(".pdf", ".csv")) -> list[dict]:
+    def describe_files(self, paths, extensions=(".pdf", ".csv", ".xls", ".xlsx")) -> list[dict]:
         """Files (folders are opened) that can be used: [{'path', 'name', 'folder'}]."""
         out, seen = [], set()
         for p in paths or []:
@@ -402,7 +402,7 @@ class Api:
         if len(chosen) == 1:
             e = chosen[0]
             bank_registry.remember_rows((root / e["csv"]).resolve(), [(root / e["pdf"], p) for p in e["pages"]])
-            return {"csv": str(root / e["csv"]), "pdf": str(root / e["pdf"])}
+            return {"csv": str(root / e["csv"]), "pdf": str(root / e["pdf"]) if e["pdf"].lower().endswith(".pdf") else ""}
         [d] = library.export(chosen, root / "_views")
         return {"csv": str(d["file"]), "pdf": ""}
 
@@ -552,7 +552,7 @@ class Api:
         if not csv or not Path(csv).exists():
             raise ValueError("This account has no CSV yet (it did not add up). See its _ERRORS.txt file in "
                              "the output folder.")
-        return {"csv": csv, "pdf": pdf if pdf and Path(pdf).exists() else ""}
+        return {"csv": csv, "pdf": pdf if pdf and Path(pdf).suffix.lower() == ".pdf" and Path(pdf).exists() else ""}
 
     # ================================================================== Claude
     def claude_levels(self) -> dict:
@@ -593,6 +593,9 @@ class Api:
     def claude_prepare(self, pdf, fix_reader="", complaint="") -> dict:
         """Local step (nothing is sent): the anonymized text the person reviews before sending."""
         import claude_reader as cr
+        if Path(pdf).suffix.lower() != ".pdf":
+            raise ValueError("Readers with Claude are made from PDF statements only. For an Excel or CSV file "
+                             "that is not recognised, send an anonymized copy (Anonymize tab) to support.")
         key = cr.load_key()
         problem = cr.key_problem(key)
         if problem:

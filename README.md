@@ -4,7 +4,7 @@ Desktop app (Python, Windows and Mac) for an accounting team. Since 3.0 the wind
 shown with [pywebview](https://pywebview.flowrl.com/) (`gui_web/`); without pywebview the classic
 Tkinter window (`gui/`) opens instead.
 
-- **Convert** bank statements (PDF or the bank's CSV) into `Date,Description,Amount` CSV files for the
+- **Convert** bank statements (PDF, the bank's CSV, or the HSBC Premier Excel with one sheet per account) into `Date,Description,Amount` CSV files for the
   accounting program (one file per account), checking that every balance adds up.
 - **Library**: every statement and CSV archived by bank › account › year › month, tags, "imported in Sage"
   marks, export one CSV per account for any period.

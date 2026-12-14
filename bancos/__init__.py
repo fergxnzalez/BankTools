@@ -2,11 +2,12 @@
 Para añadir un banco nuevo: crear bancos/nombre.py y añadirlo aquí.
   - Bancos que mandan PDF: detectar(texto) y leer(lineas, ruta_pdf)
   - Bancos que mandan CSV: detectar_csv(cabecera) y leer_csv(filas)
+  - Excel (.xls / .xlsx): detectar_excel(hojas, ruta) y leer_excel(hojas, ruta); hojas = {nombre: filas}
 Los lectores creados con Claude (carpeta custom_readers/) se cargan solos y van PRIMERO."""
 
 import re
 
-from . import adcb, citi, citipb, citipb_summary, enbd, hsbc, hsbc_card, scb, scpb, wio
+from . import adcb, citi, citipb, citipb_summary, enbd, hsbc, hsbc_card, hsbc_excel, scb, scpb, wio
 
 # PDF (los de Citi Private Bank antes que citi: todos dicen "CITI"; SC Private Bank antes que scb)
 DE_SERIE = [adcb, enbd, scpb, scb, hsbc, hsbc_card, citipb, citipb_summary, citi]
@@ -14,6 +15,7 @@ DE_SERIE = [adcb, enbd, scpb, scb, hsbc, hsbc_card, citipb, citipb_summary, citi
 SUSTITUIDOS = {nombre for b in DE_SERIE for nombre in getattr(b, "SUSTITUYE", ())}
 BANCOS: list = []
 BANCOS_CSV = [wio]            # movimientos en CSV
+BANCOS_EXCEL = [hsbc_excel]   # movimientos en Excel
 
 
 def recargar() -> None:

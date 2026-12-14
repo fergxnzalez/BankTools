@@ -81,7 +81,7 @@ class StatementsTab(ttk.Frame):
         self.listbox.pack(side="left", fill="both", expand=True)
         bar.pack(side="left", fill="y")
         self._drop_on(self.list_card)
-        enable_drop(self.listbox, self._add, (".pdf", ".csv"))
+        enable_drop(self.listbox, self._add, (".pdf", ".csv", ".xls", ".xlsx"))
         context_menu(self.listbox, [("Remove selected", self.remove_selected), ("Clear list", self.clear)])
         self._show_files()
 
@@ -98,7 +98,7 @@ class StatementsTab(ttk.Frame):
 
     def _drop_on(self, widget):
         """The whole area (and what is inside) accepts dropped files."""
-        enable_drop(widget, self._add, (".pdf", ".csv"))
+        enable_drop(widget, self._add, (".pdf", ".csv", ".xls", ".xlsx"))
         for child in widget.winfo_children():
             self._drop_on(child)
 
@@ -139,7 +139,7 @@ class StatementsTab(ttk.Frame):
         known = {p.resolve() for p in self.files}
         for p in paths:
             p = Path(p)
-            if p.suffix.lower() in (".pdf", ".csv") and not archivo_oculto(p) and p.resolve() not in known:
+            if p.suffix.lower() in (".pdf", ".csv", ".xls", ".xlsx") and not archivo_oculto(p) and p.resolve() not in known:
                 self.files.append(p)
                 known.add(p.resolve())
                 self.listbox.insert("end", f"  {p.name}      \u2014  {p.parent}")
@@ -149,7 +149,8 @@ class StatementsTab(ttk.Frame):
     def add_files(self):
         self._add(filedialog.askopenfilenames(
             title="Select bank statements",
-            filetypes=[("Bank statements", "*.pdf *.csv"), ("PDF", "*.pdf"), ("CSV", "*.csv")]))
+            filetypes=[("Bank statements", "*.pdf *.csv *.xls *.xlsx"), ("PDF", "*.pdf"), ("CSV", "*.csv"),
+                       ("Excel", "*.xls *.xlsx")]))
 
     def add_folder(self):
         folder = filedialog.askdirectory(title="Select a folder with bank statements")
@@ -190,7 +191,7 @@ class StatementsTab(ttk.Frame):
         if self.running:
             return
         if not self.files:
-            messagebox.showinfo(APP_NAME, "Add at least one PDF or CSV file first.")
+            messagebox.showinfo(APP_NAME, "Add at least one PDF, CSV or Excel file first.")
             return
         try:
             output = self._output_dir()

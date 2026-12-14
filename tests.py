@@ -664,6 +664,117 @@ class OneCsvPerAccountTests(unittest.TestCase):
             library.DEFAULT_ROOT, library.LOCATION_FILE = old
 
 
+def _hsbc_ledger_rows(currency_sheet=False):
+    """Rows of one sheet of the client's HSBC Excel: title, header, rows, totals and SALDOS."""
+    d = dt.datetime
+    return [[None, None, 'EUR' if currency_sheet else 'HKD savings', None],
+            ['fecha', 'CONCEPTO', 'DEBE', 'HABER'],
+            [d(2011, 1, 3), 'saldo inicial', 1000, None],
+            [d(2011, 1, 7), 'intereses', 0.28, None],
+            [d(2011, 1, 13), None, None, None],                       # no amount in this sheet
+            [d(2011, 1, 20), 'transferencia', 430, None],
+            [d(2011, 1, 20), 'transferencia', None, 430],             # same day, same amount: kept apart
+            [None, 'intereses', 0.66, None],                          # no date: the one above is used
+            [d(2011, 2, 5), 'cambio', 50, 20.5],                      # both columns: two transactions
+            [d(2011, 2, 9), 'tarjeta marzo', None, 9830.3, 'nota del cliente'],
+            [None, None, None, None],
+            [None, None, 2000.94, 10280.8],                           # totals: not transactions
+            [None, None, 'SALDOS', -8799.86],
+            [None, None, None, 'OK']]
+
+
+class HsbcExcelTests(unittest.TestCase):
+    """The client's Excel (.xls / .xlsx) with one sheet per HSBC account (fecha / concepto / debe / haber)."""
+
+    def _workbook(self, path, sheets):
+        from openpyxl import Workbook
+        book = Workbook()
+        book.remove(book.active)
+        for name, rows in sheets.items():
+            sheet = book.create_sheet(name)
+            for row in rows:
+                sheet.append(row)
+        book.save(path)
+        return path
+
+    def test_rows_read_one_by_one(self):
+        from bancos import hsbc_excel
+        sheets = {'hkd savings': _hsbc_ledger_rows(), '_ANONYMIZER_INFO': [['Original format', 'x']]}
+        self.assertTrue(hsbc_excel.detectar_excel(sheets, Path('Ledger.xlsx')))
+        [ext] = hsbc_excel.leer_excel(sheets)
+        got = [(m.fecha, m.descripcion, m.importe) for m in ext.movimientos]
+        self.assertEqual(got, [('07/01/2011', 'intereses', D('0.28')),
+                               ('20/01/2011', 'transferencia', D('430.00')),
+                               ('20/01/2011', 'transferencia', D('-430.00')),
+                               ('20/01/2011', 'intereses', D('0.66')),
+                               ('05/02/2011', 'cambio', D('50.00')),
+                               ('05/02/2011', 'cambio', D('-20.50')),
+                               ('09/02/2011', 'tarjeta marzo - nota del cliente', D('-9830.30'))])
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('1000'), D('-8799.86')))
+        self.assertTrue(any('no date' in n for n in ext.notas))
+        self.assertFalse(any('SALDOS' in n for n in ext.notas))             # SALDOS matches the rows
+
+    def test_other_excel_not_taken(self):
+        from bancos import hsbc_excel
+        balances_sheet = {'Sheet1': [['Bank', 'Account', 'Currency', 'Date', 'Balance']]}
+        self.assertFalse(hsbc_excel.detectar_excel(balances_sheet, Path('HSBC balances.xlsx')))
+        ledger_other_bank = {'Hoja1': _hsbc_ledger_rows(currency_sheet=True)}
+        self.assertFalse(hsbc_excel.detectar_excel(ledger_other_bank, Path('Banco X.xlsx')))
+        self.assertTrue(hsbc_excel.detectar_excel(ledger_other_bank, Path('HSBC_2011-2019.xlsx')))
+
+    def test_converted_into_the_hsbc_premier_accounts(self):
+        import statements
+        tmp = Path(tempfile.mkdtemp())
+        old = (library.DEFAULT_ROOT, library.LOCATION_FILE)
+        library.DEFAULT_ROOT, library.LOCATION_FILE = tmp / 'library', tmp / 'loc.txt'
+        try:
+            current = [r[:] for r in _hsbc_ledger_rows()]
+            current[0][2] = 'HKD current'
+            source = self._workbook(tmp / 'HSBC_A_2011-2019.xlsx', {
+                'hkd savings': _hsbc_ledger_rows(), 'hkd current': current,
+                'eur': _hsbc_ledger_rows(True), 'usd': _hsbc_ledger_rows(True)})
+            log = []
+            ok, bad = statements.convert([source], tmp / 'out', log.append, per_account=True)
+            self.assertEqual((ok, bad), (1, 0), '\n'.join(log))
+            self.assertEqual(sorted(p.name for p in (tmp / 'out').glob('*.csv')),
+                             ['HSBC Premier_EUR_2011-01_to_2011-02.csv',
+                              'HSBC Premier_HKD Current_2011-01_to_2011-02.csv',
+                              'HSBC Premier_HKD Savings_2011-01_to_2011-02.csv',
+                              'HSBC Premier_USD_2011-01_to_2011-02.csv'])
+            rows = (tmp / 'out' / 'HSBC Premier_USD_2011-01_to_2011-02.csv').read_text().splitlines()
+            self.assertEqual(rows[2:4], ['20/01/2011,transferencia,430.00', '20/01/2011,transferencia,-430.00'])
+            self.assertEqual({(e['bank'], e['account']) for e in library.entries()},
+                             {('HSBC Premier', a) for a in ('HKD Savings', 'HKD Current', 'EUR', 'USD')})
+            # the Viewer only shows PDFs: the Excel is never offered as the statement of a row
+            out_csv = (tmp / 'out' / 'HSBC Premier_USD_2011-01_to_2011-02.csv').resolve()
+            self.assertTrue(all(p is None for p, _ in bank_registry.rows_for_csv(out_csv)))
+        finally:
+            library.DEFAULT_ROOT, library.LOCATION_FILE = old
+
+    def test_old_xls_format(self):
+        try:
+            import xlwt
+        except ImportError:
+            self.skipTest('xlwt not installed')
+        from bancos import hsbc_excel
+        tmp = Path(tempfile.mkdtemp())
+        book = xlwt.Workbook()
+        sheet = book.add_sheet('hkd current')
+        dates = xlwt.easyxf(num_format_str='dd/mm/yyyy')
+        for r, row in enumerate(_hsbc_ledger_rows()):
+            for c, value in enumerate(row):
+                if isinstance(value, dt.datetime):
+                    sheet.write(r, c, value, dates)
+                elif value is not None:
+                    sheet.write(r, c, value)
+        book.save(str(tmp / 'HSBC.xls'))
+        sheets = read_excel(tmp / 'HSBC.xls')
+        self.assertTrue(hsbc_excel.detectar_excel(sheets, tmp / 'HSBC.xls'))
+        [ext] = hsbc_excel.leer_excel(sheets)
+        self.assertEqual(len(ext.movimientos), 7)
+        self.assertEqual(ext.movimientos[0].fecha, '07/01/2011')
+
+
 class ReaderFallbackAndProblemsTests(unittest.TestCase):
     """A reader created with Claude for another layout must not break PDFs that already worked, and
     every PDF that fails is kept in the problem list until it converts."""

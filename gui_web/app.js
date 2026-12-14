@@ -202,7 +202,7 @@ function convertPage() {
   const empty = h("div", { class: "empty drop-target" },
     h("div", { class: "big" }, "⇪"),
     h("h3", {}, "Drop your bank statements here"),
-    h("p", {}, "PDF or bank CSV files, or a whole folder. Banks, months and years can be mixed."),
+    h("p", {}, "PDF, bank CSV or Excel files, or a whole folder. Banks, months and years can be mixed."),
     h("div", { class: "row" },
       h("button", { class: "btn primary", onclick: act(addFiles) }, "Add files..."),
       h("button", { class: "btn", onclick: act(addFolder) }, "Add folder...")));
@@ -268,7 +268,7 @@ function convertPage() {
 
   async function start() {
     if (st.running) return;
-    if (!st.files.length) return ui.alert("BankTools", "Add at least one PDF or CSV file first.");
+    if (!st.files.length) return ui.alert("BankTools", "Add at least one PDF, CSV or Excel file first.");
     const { ready, skipped } = await unlock(st.files.map((f) => f.path));
     if (!ready.length) return ui.alert("BankTools", "Nothing to convert: all files were skipped.");
     st.running = true;

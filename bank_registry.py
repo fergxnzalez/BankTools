@@ -87,15 +87,20 @@ def remember_rows(csv: Path, rows) -> None:
     save(data)
 
 
+def _shown(pdf) -> Path | None:
+    """The statement if the Viewer can show it (a PDF that still exists; not an Excel / CSV source)."""
+    return Path(pdf) if pdf and Path(pdf).suffix.lower() == ".pdf" and Path(pdf).exists() else None
+
+
 def rows_for_csv(csv: Path) -> list:
     """[(pdf Path or None, page)] for every row of a CSV created by BankTools."""
     info = load().get("csv_pages", {}).get(str(csv))
     if not info:
         return []
     if "rows" in info:
-        return [(Path(pdf) if pdf and Path(pdf).exists() else None, page) for pdf, page in info["rows"]]
-    pdf = Path(info["pdf"])
-    return [(pdf if pdf.exists() else None, page) for page in info.get("pages", [])]
+        return [(_shown(pdf), page) for pdf, page in info["rows"]]
+    pdf = _shown(info["pdf"])
+    return [(pdf, page) for page in info.get("pages", [])]
 
 
 def pdf_for_csv(csv: Path):
@@ -103,8 +108,7 @@ def pdf_for_csv(csv: Path):
     info = load().get("csv_pages", {}).get(str(csv))
     if not info:
         return None, []
-    pdf = Path(info["pdf"])
-    return (pdf if pdf.exists() else None), info.get("pages", [])
+    return _shown(info["pdf"]), info.get("pages", [])
 
 
 # ------------------------------------------------------------------ readers
@@ -113,9 +117,10 @@ def readers() -> list[dict]:
     """Every reader in use: [{'name', 'kind', 'module', 'file', 'builtin', 'working', 'accounts'}]."""
     import bancos
     data = load()
-    builtin_names = {b.NOMBRE for b in bancos.DE_SERIE + list(getattr(bancos, "BANCOS_CSV", []))}
+    extra = list(getattr(bancos, "BANCOS_CSV", [])) + list(getattr(bancos, "BANCOS_EXCEL", []))
+    builtin_names = {b.NOMBRE for b in bancos.DE_SERIE + extra}
     out, seen = [], set()
-    for mod in list(bancos.BANCOS) + list(getattr(bancos, "BANCOS_CSV", [])):
+    for mod in list(bancos.BANCOS) + extra:
         name = bank_key(mod.NOMBRE)
         if name in seen:
             continue
