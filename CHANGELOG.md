@@ -6,7 +6,12 @@
 - Drag and drop everywhere: statements on Convert, the Excel file on Average balances, an update ZIP
   on Settings, files to anonymize on the Anonymize window.
 - Library: Shift + click selects a range of lines; the Tags / Check columns appear only when used.
-- Viewer: the PDF page fits the width of its panel (− / + to zoom).
+- Viewer: the PDF page fits the width of its panel. Mouse wheel = zoom where the mouse is (instant),
+  drag with the mouse = move around the page; − / + still work.
+- HSBC Hong Kong accounts: always ONE bank "HSBC Premier" with HKD Savings, HKD Current and one account
+  per foreign currency (USD, EUR...), whatever reader read each PDF. Before, statements read by
+  different readers appeared twice (e.g. under "HSBC Premier" and "HSBC Premier Account"). The
+  Library joins the ones already stored by itself; names chosen with Rename account are kept.
 - Settings: Anonymize a file..., Install update from ZIP, user guide and About are there (the new
   window has no menu bar). Ctrl/Cmd+O and Ctrl/Cmd+1…6 still work.
 - The classic window is still included: it opens when the new one cannot (the library pywebview is

@@ -564,18 +564,84 @@ function viewerPage() {
     st.page = 1;
     await render();
   }
+  // The page picture is made once per page; zooming only resizes it (instant) and, when the zoom
+  // stops, a sharper picture replaces it if the zoom is bigger than the one it was made for.
+  const ZOOM_MIN = 25, ZOOM_MAX = 400;
+  let made = 0, sharpTimer = null, request = 0;
+  function label() {
+    if (st.pdf) pageText.textContent = `${baseName(st.pdf)}   page ${st.page} / ${st.count}   ${Math.round(st.zoom)} %`;
+  }
   async function render() {
     if (!st.pdf) return;
-    pageText.textContent = `${baseName(st.pdf)}   page ${st.page} / ${st.count}`;
-    const res = await api("pdf_page", st.pdf, st.page, st.zoom);
-    if (res.image) clear(pdfArea, h("img", { src: res.image, alt: `Page ${st.page}`, style: `width: ${st.zoom}%` }));   // 100 % = page width
-    else clear(pdfArea, h("pre", {}, res.text));
+    label();
+    const ask = ++request;
+    const res = await api("pdf_page", st.pdf, st.page, Math.max(100, Math.min(250, st.zoom)));
+    if (ask !== request) return;                          // another page was asked meanwhile
+    if (res.image) {
+      clear(pdfArea, h("img", { src: res.image, alt: `Page ${st.page}`, draggable: "false", style: `width: ${st.zoom}%` }));   // 100 % = page width
+      made = Math.max(100, Math.min(250, st.zoom));
+    } else { clear(pdfArea, h("pre", {}, res.text)); made = 0; }
     pdfArea.scrollTop = 0;
+  }
+  async function sharpen() {
+    const img = pdfArea.querySelector("img");
+    if (!st.pdf || !img || made >= Math.min(250, st.zoom)) return;
+    const ask = ++request, page = st.page, pdf = st.pdf;
+    const res = await api("pdf_page", pdf, page, Math.min(250, st.zoom));
+    if (ask !== request || page !== st.page || pdf !== st.pdf || !res.image) return;
+    img.src = res.image;                                  // same width: nothing moves
+    made = Math.min(250, st.zoom);
+  }
+  function setZoom(value, x, y) {
+    // x, y: point of the window that must stay under the mouse (default: centre of the PDF area)
+    const img = pdfArea.querySelector("img");
+    st.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, value));
+    label();
+    if (!img) return;
+    const area = pdfArea.getBoundingClientRect();
+    if (x === undefined) { x = area.left + area.width / 2; y = area.top + area.height / 2; }
+    const before = img.getBoundingClientRect();
+    const fx = (x - before.left) / before.width, fy = (y - before.top) / before.height;
+    img.style.width = `${st.zoom}%`;
+    const after = img.getBoundingClientRect();
+    pdfArea.scrollLeft += after.left + fx * after.width - x;
+    pdfArea.scrollTop += after.top + fy * after.height - y;
+    clearTimeout(sharpTimer);
+    sharpTimer = setTimeout(() => sharpen().catch(() => {}), 350);
   }
   async function goPage(step) {
     if (st.pdf && st.page + step >= 1 && st.page + step <= st.count) { st.page += step; await render(); }
   }
-  async function zoom(step) { st.zoom = Math.max(50, Math.min(250, st.zoom + step)); await render(); }
+  async function zoom(step) { setZoom(st.zoom + step); }
+  // mouse wheel (or trackpad pinch) = zoom where the mouse is
+  pdfArea.addEventListener("wheel", (e) => {
+    if (!pdfArea.querySelector("img")) return;
+    e.preventDefault();
+    const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    setZoom(st.zoom * Math.exp(-Math.max(-300, Math.min(300, delta)) * 0.0015), e.clientX, e.clientY);
+  }, { passive: false });
+  // drag with the mouse = move around the page
+  let drag = null;
+  pdfArea.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !pdfArea.querySelector("img")) return;
+    drag = { x: e.clientX, y: e.clientY, left: pdfArea.scrollLeft, top: pdfArea.scrollTop, id: e.pointerId };
+    try { pdfArea.setPointerCapture(e.pointerId); } catch (_) { /* keeps working without capture */ }
+    pdfArea.classList.add("dragging");
+    e.preventDefault();
+  });
+  pdfArea.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    pdfArea.scrollLeft = drag.left - (e.clientX - drag.x);
+    pdfArea.scrollTop = drag.top - (e.clientY - drag.y);
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    try { pdfArea.releasePointerCapture(drag.id); } catch (_) { /* already released */ }
+    drag = null;
+    pdfArea.classList.remove("dragging");
+  };
+  pdfArea.addEventListener("pointerup", endDrag);
+  pdfArea.addEventListener("pointercancel", endDrag);
   async function openCsv() { const p = await api("pick_csv"); if (p) await show(p); }
   async function openPdf() { const p = await api("pick_pdf"); if (p) { st.pages = []; await loadPdf(p); } }
   return { el, show, openCsv };

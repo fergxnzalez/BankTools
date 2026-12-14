@@ -316,6 +316,7 @@ Viewer tab
 - The CSV files of the output folder (newest first), "Open CSV..." for any other, "Open PDF...".
 - A CSV made by BankTools opens with its PDF; clicking a row shows the PDF page of that transaction.
   ◀ ▶ change page, − + zoom. Negative amounts in red; totals at the bottom.
+  New window: mouse wheel = zoom where the mouse is; drag with the mouse = move around the page.
 
 Creating / fixing a reader with Claude
 When a bank statement PDF cannot be converted (unknown bank or new layout), Claude (Anthropic API)
@@ -396,6 +397,7 @@ bancos\                built-in readers (adcb, enbd, enbd_ia, ia_local, scpb, sc
                        citipb,
                        citipb_summary, citi, wio) and comun.py (balance checks, CSV format)
 library.py             the Library (archive by bank / account / year / month)
+account_names.py       one name per account whatever reader read it (HSBC Premier: HKD Savings, ...)
 bank_registry.py       Working / Checked ticks, Problems list, CSV <-> PDF links
 balances.py            average balances engine
 anonymize.py           anonymizer (PDF, CSV, Excel)

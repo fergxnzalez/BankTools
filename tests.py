@@ -484,6 +484,49 @@ class LibraryTests(unittest.TestCase):
         [res] = lib.export(lib.select({'bank': 'HSBC', 'year': 2022, 'month': 2}), out)
         self.assertEqual((res['rows'], res['file'].name), (1, 'HSBC_HKD Savings_2022-02.csv'))
 
+    def test_same_hsbc_accounts_from_different_readers_are_joined(self):
+        import account_names as an
+        self.assertEqual(an.bank('HSBC Premier Account'), 'HSBC Premier')
+        self.assertEqual(an.bank('HSBC Hong Kong'), 'HSBC Premier')
+        self.assertEqual(an.bank('HSBC Hong Kong Credit Card'), 'HSBC Hong Kong Credit Card')
+        self.assertEqual(an.bank('HSBC'), 'HSBC')
+        for raw, want in (('Foreign Currency Savings USD', 'USD'), ('Foreign Currency Savings - EUR', 'EUR'),
+                          ('123-456789-833 HKD Savings', 'HKD Savings'), ('HKD Current', 'HKD Current'),
+                          ('Foreign Currency Savings', 'Foreign Currency Savings'), ('USD', 'USD')):
+            self.assertEqual(an.account('HSBC Premier', raw), want, raw)
+        self.assertEqual(an.account('ADCB', 'Savings USD'), 'Savings USD')
+        lib = self.lib
+        real = lib._names
+        lib._names = lambda b, a: (b, a)                   # stored by an older version, as each reader named them
+        try:
+            lib.add_statement('HSBC Premier', 'HKD Savings', self.moves(('05/01/2022', 'A', '1.00')),
+                              self.pdf('Jan.pdf', b'%PDF jan'))
+            lib.add_statement('HSBC Premier', 'USD', self.moves(('05/01/2022', 'B', '2.00')), self.pdf('Jan.pdf', b'%PDF jan'))
+            lib.add_statement('HSBC Premier Account', 'HKD Savings', self.moves(('05/02/2022', 'C', '3.00')),
+                              self.pdf('Feb.pdf', b'%PDF feb'))
+            lib.add_statement('HSBC Premier Account', 'Foreign Currency Savings USD',
+                              self.moves(('05/02/2022', 'D', '4.00')), self.pdf('Feb.pdf', b'%PDF feb'))
+            lib.add_statement('HSBC Hong Kong', 'Foreign Currency Savings EUR',      # same PDF, other reader
+                              self.moves(('05/02/2022', 'E', '5.00')), self.pdf('Feb.pdf', b'%PDF feb'))
+            lib.rename_account('HSBC Hong Kong', 'Foreign Currency Savings EUR', 'My euros')
+        finally:
+            lib._names = real
+        [(bank, _k, accounts)] = lib.tree()
+        self.assertEqual(bank, 'HSBC Premier')
+        self.assertEqual([a[0] for a in accounts], ['HKD Savings', 'My euros', 'USD'])
+        self.assertEqual(len(lib.select({'account': 'HKD Savings'})), 2)
+        root = lib.root()
+        self.assertTrue((root / 'HSBC Premier' / 'USD' / '2022' / '02' / '2022-02__Feb.csv').exists())
+        self.assertFalse((root / 'HSBC Premier Account').exists() and any((root / 'HSBC Premier Account').rglob('*.csv')))
+        # converted again with the new names: replaces, nothing duplicated, the chosen name is kept
+        lib.add_statement('HSBC Hong Kong', 'Foreign Currency Savings EUR', self.moves(('05/02/2022', 'E', '5.00')),
+                          self.pdf('Feb.pdf', b'%PDF feb'))
+        lib.add_statement('HSBC Premier Account', 'Foreign Currency Savings USD',
+                          self.moves(('05/02/2022', 'D', '4.00')), self.pdf('Feb.pdf', b'%PDF feb'))
+        self.assertEqual(len(lib.entries()), 5)
+        self.assertEqual(lib.accounts(), [('HSBC Premier', 'HKD Savings'), ('HSBC Premier', 'My euros'),
+                                          ('HSBC Premier', 'USD')])
+
     def test_rename_remove_and_assignment_kept(self):
         lib = self.lib
         jan = self.pdf('Jan.pdf', b'%PDF jan')
@@ -591,17 +634,17 @@ class OneCsvPerAccountTests(unittest.TestCase):
             ok, bad = statements.convert([feb, jan], tmp / 'out', log.append, per_account=True)
             self.assertEqual((ok, bad), (2, 0), '\n'.join(log))
             names = sorted(p.name for p in (tmp / 'out').glob('*.csv'))
-            self.assertEqual(names, ['HSBC Hong Kong_Foreign Currency Savings USD_2020-12_to_2021-01.csv',
-                                     'HSBC Hong Kong_HKD Current_2020-12_to_2021-01.csv',
-                                     'HSBC Hong Kong_HKD Savings_2020-12_to_2021-01.csv'])
-            rows = (tmp / 'out' / names[2]).read_text().splitlines()
+            self.assertEqual(names, ['HSBC Premier_HKD Current_2020-12_to_2021-01.csv',
+                                     'HSBC Premier_HKD Savings_2020-12_to_2021-01.csv',
+                                     'HSBC Premier_USD_2020-12_to_2021-01.csv'])
+            rows = (tmp / 'out' / names[1]).read_text().splitlines()
             self.assertEqual(len(rows), 7)                       # header + 3 + 3
             self.assertEqual([r[:10] for r in rows[1:]], ['13/12/2020', '18/12/2020', '31/12/2020',
                                                           '13/01/2021', '18/01/2021', '31/01/2021'])
             self.assertEqual(len(library.select({'account': 'HKD Savings'})), 2)       # Dec and Jan
             self.assertEqual(len({e['pdf'] for e in library.entries()}), 2)            # each PDF once
             import bank_registry
-            per_row = bank_registry.rows_for_csv((tmp / 'out' / names[2]).resolve())
+            per_row = bank_registry.rows_for_csv((tmp / 'out' / names[1]).resolve())
             self.assertEqual([p.name for p, _ in per_row], ['Statement_2021-01.pdf'] * 3 + ['Statement_2021-02.pdf'] * 3)
         finally:
             library.DEFAULT_ROOT, library.LOCATION_FILE = old
@@ -657,8 +700,8 @@ def leer(lineas, ruta_pdf=None):
             self.assertEqual((ok, bad), (1, 2), '\n'.join(log))
             self.assertTrue(any('used HSBC Hong Kong' in l for l in log), '\n'.join(log))
             names = sorted(p.name for p in (tmp / 'out').glob('*.csv'))
-            self.assertIn('HSBC Hong Kong_HKD Savings_2020-12_INCOMPLETE.csv', names)
-            self.assertIn('HSBC Hong Kong_HKD Current_2020-12_to_2021-01.csv', names)
+            self.assertIn('HSBC Premier_HKD Savings_2020-12_INCOMPLETE.csv', names)
+            self.assertIn('HSBC Premier_HKD Current_2020-12_to_2021-01.csv', names)
             probs = {p['name']: p for p in bank_registry.problems()}
             self.assertEqual(set(probs), {'Statement_2021-02.pdf', 'Other_bank.pdf'})
             self.assertEqual(probs['Statement_2021-02.pdf']['reason'], statements.DOES_NOT_ADD_UP)
@@ -673,10 +716,10 @@ def leer(lineas, ruta_pdf=None):
             statements.convert([broken], tmp / 'out', log.append, per_account=True, retry=True)
             self.assertEqual([p['name'] for p in bank_registry.problems()], ['Other_bank.pdf'])
             names = sorted(p.name for p in (tmp / 'out').glob('*.csv'))
-            self.assertEqual(names, ['HSBC Hong Kong_Foreign Currency Savings USD_2020-12_to_2021-01.csv',
-                                     'HSBC Hong Kong_HKD Current_2020-12_to_2021-01.csv',
-                                     'HSBC Hong Kong_HKD Savings_2020-12_to_2021-01.csv'], '\n'.join(log))
-            rows = (tmp / 'out' / names[2]).read_text().splitlines()
+            self.assertEqual(names, ['HSBC Premier_HKD Current_2020-12_to_2021-01.csv',
+                                     'HSBC Premier_HKD Savings_2020-12_to_2021-01.csv',
+                                     'HSBC Premier_USD_2020-12_to_2021-01.csv'], '\n'.join(log))
+            rows = (tmp / 'out' / names[1]).read_text().splitlines()
             self.assertEqual(len(rows), 7)                       # complete: December and January
         finally:
             cr.CUSTOM_DIR, library.DEFAULT_ROOT, library.LOCATION_FILE = old

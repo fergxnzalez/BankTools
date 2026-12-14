@@ -71,8 +71,10 @@ def guess_account(lines) -> str:
 
 
 def bank_name(bank) -> str:
-    """Bank name for files, the Library and the Banks tab ('X (custom)' readers are the same bank X)."""
-    return str(bank.NOMBRE).removesuffix(" (custom)")
+    """Bank name for files, the Library and the Banks tab ('X (custom)' readers are the same bank X;
+    several readers of the same bank get one name, see account_names)."""
+    import account_names
+    return account_names.bank(str(bank.NOMBRE).removesuffix(" (custom)"))
 
 
 NOT_RECOGNISED = "Bank / layout not recognised"
@@ -196,6 +198,8 @@ def _save(path: Path, bank, result, output: Path, log, account_hint="", collect=
         errors = comprobar(ext)
         acc_name = (f"{ext.cuenta}{' ' + currency if currency else ''}" if ext.cuenta
                     else account_hint or "")
+        import account_names
+        acc_name = account_names.account(bank_name(bank), acc_name)
         if errors:
             _record(bank, acc_name, path, None, False)
             report = output / f"{name}_ERRORS.txt"

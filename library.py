@@ -161,6 +161,68 @@ def _read_rows(path: Path) -> list[dict]:
 
 # ------------------------------------------------------------------ adding statements
 
+def _names(bank: str, account: str) -> tuple[str, str]:
+    """The same bank / account name whatever reader read it (see account_names)."""
+    try:
+        import account_names
+    except ImportError:
+        return bank, account
+    new_bank = account_names.bank(bank)
+    return new_bank, account_names.account(bank, account) if account else account
+
+
+def tidy_names() -> int:
+    """Entries stored with another name of the same account (before 3.0.0: e.g. HSBC accounts read by
+    different readers, under "HSBC Premier" and "HSBC Premier Account") are joined under one name.
+    Names the user chose (Rename account) are kept. Returns how many entries were changed."""
+    current = _read_index()
+    todo = []
+    for e in current["entries"]:
+        read_as = e.get("read_as", e["account"])
+        bank, new_read = _names(e["bank"], read_as)
+        if (bank, new_read) != (e["bank"], read_as):
+            todo.append(e["id"])
+    if not todo:
+        return 0
+    data = load()
+    base = root()
+    ids = set(todo)
+    for e in data["entries"]:
+        if e["id"] not in ids:
+            continue
+        read_as = e.get("read_as", e["account"])
+        bank, new_read = _names(e["bank"], read_as)
+        chosen = data["assigned"].get(f"{e['sha1']}|{e['bank']}|{read_as}")
+        account = chosen if chosen and chosen != read_as else (new_read if e["account"] == read_as else e["account"])
+        if chosen:
+            data["assigned"][f"{e['sha1']}|{bank}|{new_read}"] = chosen
+        source = base / e["csv"]
+        target = base / safe_name(bank) / safe_name(account) / str(e["year"]) / f"{e['month']:02d}" / source.name
+        if source.exists() and source.resolve() != target.resolve():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.replace(target)
+        e.update(bank=bank, account=account, read_as=new_read, csv=target.relative_to(base).as_posix(),
+                 id=f"{e['sha1'][:12]}-{safe_name(account)}-{e['year']}-{e['month']:02d}")
+    # the same statement stored twice (read once by each reader): the newest one is kept
+    kept: dict = {}
+    for e in data["entries"]:
+        kept[e["id"]] = e
+    for e in data["entries"]:
+        if kept[e["id"]] is not e and e["csv"] != kept[e["id"]]["csv"]:
+            (base / e["csv"]).unlink(missing_ok=True)
+    data["entries"] = [e for e in data["entries"] if kept[e["id"]] is e]
+    save(data)
+    _clean_empty(base)
+    return len(ids)
+
+
+def _tidy_quietly() -> None:
+    try:
+        tidy_names()
+    except Exception:          # never stops the Library (e.g. a file open in another program)
+        pass
+
+
 def account_for(digest: str, bank: str, account: str) -> str:
     """The account a statement belongs to: the one the user chose for it, if any."""
     return _read_index()["assigned"].get(f"{digest}|{bank}|{account}", account)
@@ -170,7 +232,9 @@ def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | N
     """Stores the statement (PDF once) and its rows split by month. Returns the new entries."""
     pdf = Path(pdf)
     digest = digest or sha1(pdf)
+    bank, account = _names(bank, account)
     read_as = account or NO_ACCOUNT
+    _tidy_quietly()
     data = load()
     account = data["assigned"].get(f"{digest}|{bank}|{read_as}", read_as)
     base = root()
@@ -240,6 +304,7 @@ def month_label(month: int) -> str:
 def tree(group_by: str = "bank", newest_first: bool = True, text: str = "") -> list:
     """Nested [(label, key, children)] for the window. group_by 'bank' = Bank > Account > Year > Month,
     'year' = Year > Month > Bank > Account. Leaves: (label, entry, [])."""
+    _tidy_quietly()
     order = (lambda e: (e["year"], e["month"], e["first"])) if not newest_first else \
         (lambda e: (-e["year"], -e["month"], e["first"]))
     items = sorted(entries(text), key=order)
