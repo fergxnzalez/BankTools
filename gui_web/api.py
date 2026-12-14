@@ -762,11 +762,11 @@ class Api:
         return self._start(lambda job: {"version": __import__("updater").install_update(path, log=job.log)})
 
     def restart(self) -> None:
+        """Opens the new version and ends this process. The window is NOT closed first: closing it
+        from a background thread crashed on macOS. Ending the process closes it anyway."""
         import updater
-        window, self._window = self._window, None
-        if window is not None:
-            threading.Thread(target=window.destroy, daemon=True).start()
-        threading.Timer(0.5, updater.restart).start()
+        self._window = None
+        threading.Timer(0.3, updater.restart).start()   # lets this call return to the page first
 
     # ================================================================== Average balances
     def balances_info(self) -> dict:

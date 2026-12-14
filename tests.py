@@ -1878,6 +1878,23 @@ class UpdaterTests(unittest.TestCase):
                 updater.inspect_update(evil)
             self.assertGreater(updater.version_tuple('1.10.0'), updater.version_tuple('1.9.3'))
 
+    def test_restart_from_a_thread_ends_the_process(self):
+        # The web window calls restart from a background thread while the main thread is busy with
+        # the window. Before 3.0.4 that thread's sys.exit() left the old process hanging.
+        import subprocess, sys
+        here = Path(__file__).resolve().parent
+        code = (
+            'import sys, threading, subprocess\n'
+            f'sys.path.insert(0, {str(here)!r})\n'
+            'import updater\n'
+            'started = []\n'
+            'subprocess.Popen = lambda *a, **k: started.append(a)\n'
+            'threading.Timer(0.2, updater.restart).start()\n'
+            'threading.Event().wait()\n'       # the "window": never returns by itself
+        )
+        result = subprocess.run([sys.executable, '-c', code], timeout=30, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 class StatementTests(unittest.TestCase):
     def test_adcb_pdf_to_csv(self):

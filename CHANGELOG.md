@@ -1,5 +1,10 @@
 # BankTools – changes
 
+## 3.0.4
+- Restart after an update: the old version no longer crashes or stays open (on Mac, Python had to be
+  force quit). It now closes by itself and the new version opens. Note: the update TO 3.0.4 still
+  restarts with the old code, so that one time it may still be necessary to force quit.
+
 ## 3.0.3
 - HSBC Premier: the "Time Deposits" section is now removed from the statement before ANY reader
   reads it, also the readers created with Claude (in 3.0.2 they could still put the time deposit

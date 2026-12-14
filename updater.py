@@ -16,6 +16,7 @@ Installing a ZIP:
 from __future__ import annotations
 
 import datetime as dt
+import os
 import shutil
 import subprocess
 import sys
@@ -235,11 +236,26 @@ def download_release(release: dict, folder: Path = HERE, fetch=_get) -> Path:
 
 
 def restart():
-    """Starts the program again (new version) and ends this process."""
+    """Starts the program again (new version) and ends this process.
+
+    Works from any thread: sys.exit() in a thread only ends that thread (the old window stayed open
+    and Python had to be force quit), so the process is ended with os._exit(). The new process is
+    detached so that ending this one never takes it along."""
     script = str(HERE / "BankTools.py")
     exe = sys.executable
     if sys.platform.startswith("win") and exe.lower().endswith("python.exe"):
         pythonw = Path(exe).with_name("pythonw.exe")
         exe = str(pythonw) if pythonw.exists() else exe
-    subprocess.Popen([exe, script], cwd=str(HERE))
-    sys.exit(0)
+    kwargs: dict = {"cwd": str(HERE), "stdin": subprocess.DEVNULL, "close_fds": True}
+    if sys.platform.startswith("win"):
+        kwargs["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen([exe, script], **kwargs)
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os._exit(0)
