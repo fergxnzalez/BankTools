@@ -1,5 +1,13 @@
 # BankTools – changes
 
+## 3.0.3
+- HSBC Premier: the "Time Deposits" section is now removed from the statement before ANY reader
+  reads it, also the readers created with Claude (in 3.0.2 they could still put the time deposit
+  into the USD / EUR accounts). Convert the HSBC statements again once (they are replaced, not
+  duplicated).
+- Every HSBC reader created with Claude (whatever its name, except credit cards) now goes after the
+  reader that comes with BankTools.
+
 ## 3.0.2
 - HSBC Premier: the "Time Deposits" section is never converted. Before, its amounts could end up
   in the USD / EUR / HKD accounts. Time deposits already stored in the Library are removed by itself.

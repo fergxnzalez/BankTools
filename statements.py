@@ -150,6 +150,12 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
             log(f"  [ERROR] {path.name}: the PDF has no text (scanned without OCR?).")
             _problem(path, OTHER_PROBLEM, "The PDF has no text (scanned without OCR).", log)
             return False
+        if "HSBC" in text.upper():
+            # HSBC "Time Deposits" section: removed before any reader sees it (3.0.3), also the
+            # readers created with Claude, which put those deposits into the USD / EUR accounts
+            from bancos import hsbc as _hsbc
+            lines = _hsbc.sin_plazos(lines)
+            text = "\n".join(lines)
         candidates = [b for b in BANCOS if b.detectar(text)]
         if not candidates:
             log(f"  [ERROR] {path.name}: bank not recognised. A reader for it is needed.")

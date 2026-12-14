@@ -63,6 +63,47 @@ RE_FIN = re.compile(r"Total\s*Relationship\s*Balance|Im\s?portant\s*Notice|^\s*T
 RE_TIME_DEPOSIT = re.compile(r"^\s*(?:HKD\s*|Foreign\s*Currency\s*)?Time\s?Deposits?\s*(?:\(?\s*continued\s*\)?)?\s*$")
 
 
+_RE_FIN_PLAZO = re.compile(r"Total\s*Relationship\s*Balance|Im\s?portant\s*Notice", re.I)
+_RE_CABECERA_PAGINA = re.compile(r"Number|Branch|Page\s*\d|^\s*\d{1,2}\s*[A-Za-z]+\s*\d{4}\s*$|^[\s\d-]*$", re.I)
+
+
+def sin_plazos(lineas: list[str]) -> list[str]:
+    """Las líneas sin el apartado "Time Deposits" (3.0.3). Se aplica ANTES de dar el texto a
+    cualquier lector (también a los creados con Claude), así ninguno puede meter el depósito a plazo
+    en las cuentas. El apartado acaba en "Total Relationship Balance" / "Important Notice" o en la
+    tabla de otra cuenta (título + cabecera "Date Transaction Details..."). Las marcas de página
+    ("=====") se conservan."""
+    fuera: list[str] = []
+    en_plazo = False
+    quitadas: list[str] = []          # líneas quitadas del apartado (la última puede ser un título)
+    for linea in lineas:
+        if linea.startswith("====="):
+            fuera.append(linea)
+            continue
+        if not en_plazo:
+            if RE_TIME_DEPOSIT.match(linea):
+                en_plazo, quitadas = True, []
+            else:
+                fuera.append(linea)
+            continue
+        if _RE_FIN_PLAZO.search(linea):
+            en_plazo = False
+            fuera.append(linea)
+            continue
+        if RE_TIME_DEPOSIT.match(linea):
+            quitadas = []
+            continue
+        if RE_CABECERA.match(linea):
+            previas = [q for q in quitadas if q.strip()]
+            t = _titulo(previas[-1]) if previas else ""
+            if t and not _RE_CABECERA_PAGINA.search(t) and not re.search(r"Time\s?Deposit", t, re.I):
+                en_plazo = False          # tabla de otra cuenta: su título y la cabecera se quedan
+                fuera += [previas[-1], linea]
+                continue
+        quitadas.append(linea)
+    return fuera
+
+
 def detectar(texto: str) -> bool:
     return ("HSBC" in texto.upper() and RE_BF.search(texto) is not None
             and re.search(r"Date\s+Transaction\s*Details\s+" + _DEP + r"\s+" + _WD + r"\s+" + _BAL, texto, re.I)

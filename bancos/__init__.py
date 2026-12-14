@@ -4,6 +4,8 @@ Para añadir un banco nuevo: crear bancos/nombre.py y añadirlo aquí.
   - Bancos que mandan CSV: detectar_csv(cabecera) y leer_csv(filas)
 Los lectores creados con Claude (carpeta custom_readers/) se cargan solos y van PRIMERO."""
 
+import re
+
 from . import adcb, citi, citipb, citipb_summary, enbd, hsbc, hsbc_card, scb, scpb, wio
 
 # PDF (los de Citi Private Bank antes que citi: todos dicen "CITI"; SC Private Bank antes que scb)
@@ -29,11 +31,11 @@ def recargar() -> None:
     # ("HSBC Premier", "HSBC Premier Account"...), que se saltaban filas sin saldo (430 / -430 el mismo
     # día: el saldo cuadra igual) o metían la tabla de Time Deposits. Si el de serie no cuadra con un
     # PDF, se sigue usando el creado con Claude (statements.convert_file prueba todos en orden).
-    try:
-        from account_names import _hsbc_deposits
-    except ImportError:
-        _hsbc_deposits = lambda nombre: False  # noqa: E731
-    detras = [b for b in personalizados if _hsbc_deposits(getattr(b, "NOMBRE", "").removesuffix(" (custom)"))
+    # 3.0.3: cualquier lector HSBC creado con Claude que no sea de tarjetas ("HSBC Custom"...)
+    def _hsbc_cuentas(nombre: str) -> bool:
+        n = " ".join(nombre.upper().split())
+        return n.startswith("HSBC") and not re.search(r"CARD|VISA|MASTER|CREDIT", n)
+    detras = [b for b in personalizados if _hsbc_cuentas(getattr(b, "NOMBRE", "").removesuffix(" (custom)"))
               and hsbc.NOMBRE not in corregidos]
     delante = [b for b in personalizados if b not in detras]
     serie = [b for b in DE_SERIE if b.NOMBRE not in corregidos]

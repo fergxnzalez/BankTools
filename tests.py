@@ -1130,12 +1130,80 @@ class HsbcGluedTextTests(unittest.TestCase):
         result = [Extracto(banco='HSBC Premier', cuenta='USD'), Extracto(banco='HSBC Premier', cuenta='Time Deposit USD')]
         self.assertEqual([e.cuenta for e in statements._without_time_deposits(Reader, result)], ['USD'])
 
+    def test_time_deposits_section_is_removed_before_any_reader(self):
+        """3.0.3: the Time Deposits section never reaches any reader (also readers created with Claude)."""
+        from bancos import hsbc
+        lines = """===== PAGE 3 =====
+          Number              Branch                                 Page 3 of 3
+                  123-456789-833      SAMPLE BRANCH
+                                                                   9 November 2023
+          CCY Date Transaction Details          Deposit  Withdrawal  Balance
+          EUR 10 Oct CASH REBATE 4706             0.65
+                  POS SAMPLE SHOP                          287.56   692,709.64
+          Time Deposits
+          Deposit Currency Principal Amount Interest Start/ Maturity + Interest Balance MI
+          No.                            Maturity Date
+          0455 USD            685,000.00 4.606796% 19 May 2023/ 170,321.07 4
+                                          26 Nov 2023                685,000.00
+          Total Relationship Balance
+          The Hongkong and Shanghai Banking Corporation Limited""".splitlines()
+        out = hsbc.sin_plazos(lines)
+        self.assertFalse(any('685,000.00' in l or 'Deposit Currency' in l for l in out))
+        self.assertTrue(any('692,709.64' in l for l in out))
+        self.assertTrue(any('Total Relationship Balance' in l for l in out))
+        # Time Deposits with its own transaction table (continued on another page), then HKD Current
+        lines2 = """===== PAGE 1 =====
+          HKD Savings
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          6 Mar B/F BALANCE                                         10,000.00
+          Time Deposits
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          15 Mar TIME DEPOSIT PLACEMENT       50,000.00             212,000.00
+===== PAGE 2 =====
+          Time Deposits (continued)
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          25 Mar MATURITY                                50,000.00  162,000.00
+          HKD Current
+          Date  Transaction Details             Deposit  Withdrawal  Balance
+          18 Mar TIME DEPOSIT INTEREST            5.00               1,005.00""".splitlines()
+        out = hsbc.sin_plazos(lines2)
+        self.assertEqual([l.strip() for l in out if l.strip()][-3:],
+                         ['HKD Current', 'Date  Transaction Details             Deposit  Withdrawal  Balance',
+                          '18 Mar TIME DEPOSIT INTEREST            5.00               1,005.00'])
+        self.assertFalse(any('50,000.00' in l for l in out))
+        self.assertEqual(sum(l.startswith('=====') for l in out), 2)
+
+    def test_reader_made_with_claude_never_sees_time_deposits(self):
+        import statements
+        from unittest import mock
+        from bancos.comun import Extracto
+        seen = []
+
+        class Custom:
+            NOMBRE = 'HSBC Custom (custom)'
+            detectar = staticmethod(lambda t: True)
+
+            @staticmethod
+            def leer(lines, path=None):
+                seen.extend(lines)
+                return Extracto(banco='HSBC', cuenta='USD')
+        text = ['===== PAGE 1 =====', 'HSBC', '  Time Deposits', '  0455 USD  685,000.00 4.6%',
+                '  Total Relationship Balance']
+        tmp = Path(tempfile.mkdtemp())
+        with mock.patch.object(statements, 'extract_lines', return_value=text), \
+                mock.patch.object(statements, 'BANCOS', [Custom]), \
+                mock.patch.object(statements, '_save', return_value=True):
+            statements.convert_file(tmp / 'x.pdf', tmp, log=lambda *a: None)
+        self.assertTrue(seen)
+        self.assertFalse(any('685,000.00' in l for l in seen))
+
     def test_builtin_hsbc_reader_goes_before_hsbc_readers_made_with_claude(self):
         import types
         from unittest import mock
         import bancos
         custom = [types.SimpleNamespace(NOMBRE=n) for n in
-                  ('HSBC Premier (custom)', 'HSBC Premier Account (custom)', 'HSBC Credit Card (custom)', 'Other (custom)')]
+                  ('HSBC Premier (custom)', 'HSBC Premier Account (custom)', 'HSBC Credit Card (custom)', 'Other (custom)',
+                   'HSBC Custom (custom)')]
         try:
             with mock.patch('claude_reader.load_custom_readers', return_value=custom):
                 bancos.recargar()
@@ -1144,7 +1212,7 @@ class HsbcGluedTextTests(unittest.TestCase):
             bancos.recargar()
         self.assertEqual(order[:2], [custom[2], custom[3]])
         i = order.index(bancos.hsbc)
-        self.assertEqual(order[i + 1:i + 3], [custom[0], custom[1]])
+        self.assertEqual(order[i + 1:i + 4], [custom[0], custom[1], custom[4]])
 
     def test_kerned_words_are_not_split(self):
         """A normal PDF (with spaces) whose letters have small gaps ('W' 'ithdrawal') stays as it is."""
