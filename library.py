@@ -237,8 +237,10 @@ def account_for(digest: str, bank: str, account: str) -> str:
     return _read_index()["assigned"].get(f"{digest}|{bank}|{account}", account)
 
 
-def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | None = None) -> list[dict]:
-    """Stores the statement (PDF once) and its rows split by month. Returns the new entries."""
+def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | None = None,
+                  opening=None, closing=None) -> list[dict]:
+    """Stores the statement (PDF once) and its rows split by month. Returns the new entries.
+    opening / closing: the balances the statement itself shows (3.0.7), kept for balance_report()."""
     pdf = Path(pdf)
     digest = digest or sha1(pdf)
     bank, account = _names(bank, account)
@@ -288,6 +290,12 @@ def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | N
                  "last": max(_date(m.fecha) for m in movs).isoformat(), "pages": [_page(m.donde) for m in movs],
                  "added": stamp}
         entry.update(marks.get((y, mo), {}))
+        # the whole statement (also when it is split in months): its dates and its own balances
+        entry.update(stmt_first=min(dates).isoformat(), stmt_last=max(dates).isoformat())
+        if opening is not None:
+            entry["stmt_opening"] = f"{Decimal(str(opening)):.2f}"
+        if closing is not None:
+            entry["stmt_closing"] = f"{Decimal(str(closing)):.2f}"
         data["entries"].append(entry)
         new.append(entry)
     save(data)
@@ -466,6 +474,133 @@ def missing_months(chosen: list[dict]) -> list[str]:
             out.append(f"{y}-{m:02d}")
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
     return out
+
+
+def _money(value) -> str:
+    return "" if value is None else f"{value:,.2f}"
+
+
+def balance_report(bank: str, account: str) -> dict:
+    """Balances of ONE account from all its rows in the Library, oldest first (3.0.7).
+
+    The balance is the sum of every row up to that moment: it is the bank's balance when the oldest
+    row is the first money of the account (e.g. 'Saldo inicial' of the client's Excel).
+    Returns {'bank', 'account', 'rows', 'end',
+             'years': [{'year', 'rows', 'in', 'out', 'net', 'start', 'end', 'months': [...same + 'label']}],
+             'statements': [{'source', 'first', 'last', 'rows', 'bank_opening', 'before', 'bank_closing', 'after',
+                             'diff_opening', 'diff_closing', 'problem'}],
+             'first_problem': text ('' if every balance the statements show matches)}.
+    The statement balances (bank_opening / bank_closing) are known for statements converted with 3.0.7
+    or newer: the first statement whose balance differs shows where rows are missing or repeated."""
+    chosen = [e for e in _read_index()["entries"] if e["bank"] == bank and e["account"] == account]
+    if not chosen:
+        raise LibraryError("This account has no statements in the Library.")
+    base = root()
+    starts: dict = {}
+    for e in chosen:
+        first = e.get("stmt_first", e["first"])
+        starts[e["sha1"]] = min(starts.get(e["sha1"], first), first)
+    rows = []
+    for e in sorted(chosen, key=lambda e: (starts[e["sha1"]], e["source"], e["year"], e["month"])):
+        for r in _read_rows(base / e["csv"]):
+            rows.append((_date(r["date"]), starts[e["sha1"]], e["source"], len(rows), Decimal(r["amount"]), e))
+    rows.sort(key=lambda r: r[:4])          # by date; the same day: statement order, then row order
+
+    zero = Decimal("0")
+    balance = zero
+    years: dict = {}
+    stmts: dict = {}
+    for day, _start, source, _seq, amount, e in rows:
+        before = balance
+        balance += amount
+        y = years.setdefault(day.year, {"year": day.year, "rows": 0, "in": zero, "out": zero, "start": before,
+                                        "months": {}})
+        m = y["months"].setdefault(day.month, {"month": day.month, "label": month_label(day.month), "rows": 0,
+                                               "in": zero, "out": zero, "start": before})
+        for g in (y, m):
+            g["rows"] += 1
+            g["in" if amount > 0 else "out"] += amount
+            g["end"] = balance
+        s = stmts.setdefault(e["sha1"], {"source": source, "first": day, "rows": 0, "before": before,
+                                         "bank_opening": None, "bank_closing": None})
+        s["rows"] += 1
+        s["last"], s["after"] = day, balance
+        if e.get("stmt_opening") is not None:
+            s["bank_opening"] = Decimal(e["stmt_opening"])
+        if e.get("stmt_closing") is not None:
+            s["bank_closing"] = Decimal(e["stmt_closing"])
+
+    statements = sorted(stmts.values(), key=lambda s: (s["first"], s["source"]))
+    first_problem, previous, prev_diff = "", None, zero
+
+    def differs(a, b):
+        return abs(a - b) > Decimal("0.005")
+
+    for s in statements:
+        s["diff_opening"] = None if s["bank_opening"] is None else s["bank_opening"] - s["before"]
+        s["diff_closing"] = None if s["bank_closing"] is None else s["bank_closing"] - s["after"]
+        s["problem"] = ""
+        if s["diff_opening"] is not None and differs(s["diff_opening"], prev_diff):
+            since = f"after {previous['source']} ({previous['last']:%d/%m/%Y})" if previous else "before it"
+            s["problem"] = (f"Opening balance: the statement says {_money(s['bank_opening'])}, the Library rows "
+                            f"add up to {_money(s['before'])} (difference {_money(s['diff_opening'] - prev_diff)}). "
+                            f"Rows are missing or repeated {since}, before {s['first']:%d/%m/%Y}: "
+                            "a missing statement or month, or a statement with wrong rows.")
+        elif s["diff_closing"] is not None and differs(s["diff_closing"], s["diff_opening"]
+                                                       if s["diff_opening"] is not None else prev_diff):
+            s["problem"] = (f"Closing balance: the statement says {_money(s['bank_closing'])}, the Library rows "
+                            f"add up to {_money(s['after'])}. Some rows of this period are missing or repeated "
+                            "(e.g. another statement of the same dates).")
+        if s["problem"] and not first_problem:
+            first_problem = f"{s['source']}: {s['problem']}"
+        for key in ("diff_closing", "diff_opening"):
+            if s[key] is not None:
+                prev_diff = s[key]
+                break
+        previous = s
+
+    def shown(g):
+        out = dict(g, net=_money(g["in"] + g["out"]))
+        for k in ("in", "out", "start", "end"):
+            out[k] = _money(g[k])
+        return out
+
+    return {
+        "bank": bank, "account": account, "rows": len(rows), "end": _money(balance),
+        "years": [dict(shown(y), months=[shown(m) for _, m in sorted(y["months"].items())])
+                  for _, y in sorted(years.items())],
+        "statements": [{"source": s["source"], "first": f"{s['first']:%d/%m/%Y}", "last": f"{s['last']:%d/%m/%Y}",
+                        "rows": s["rows"], "bank_opening": _money(s["bank_opening"]), "before": _money(s["before"]),
+                        "bank_closing": _money(s["bank_closing"]), "after": _money(s["after"]),
+                        "diff_opening": _money(s["diff_opening"]), "diff_closing": _money(s["diff_closing"]),
+                        "problem": s["problem"]} for s in statements],
+        "first_problem": first_problem,
+    }
+
+
+def balance_report_csv(report: dict, path: Path) -> None:
+    """The balance report as a CSV (opens in Excel): years and months, then statements."""
+    path = Path(path)
+
+    def n(*values):                     # numbers without the thousands comma (Excel reads them as numbers)
+        return [str(v).replace(",", "") for v in values]
+
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, lineterminator="\r\n")
+        w.writerow([f"{report['bank']} - {report['account']}"])
+        w.writerow([])
+        w.writerow(["Year", "Month", "Rows", "Money in", "Money out", "Net", "Balance at start", "Balance at end"])
+        for y in report["years"]:
+            w.writerow([y["year"], "", y["rows"], *n(y["in"], y["out"], y["net"], y["start"], y["end"])])
+            for m in y["months"]:
+                w.writerow([y["year"], m["label"], m["rows"], *n(m["in"], m["out"], m["net"], m["start"], m["end"])])
+        w.writerow([])
+        w.writerow(["Statement", "From", "To", "Rows", "Statement opening", "Library before",
+                    "Statement closing", "Library after", "Difference", "Problem"])
+        for s in report["statements"]:
+            w.writerow([s["source"], s["first"], s["last"], s["rows"],
+                        *n(s["bank_opening"], s["before"], s["bank_closing"], s["after"],
+                           s["diff_closing"] or s["diff_opening"]), s["problem"]])
 
 
 def all_tags() -> list[str]:

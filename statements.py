@@ -249,7 +249,7 @@ def _save(path: Path, bank, result, output: Path, log, account_hint="", collect=
             all_ok = False
             continue
 
-        stored = _to_library(bank, acc_name, ext.movimientos, path, log)
+        stored = _to_library(bank, acc_name, ext.movimientos, path, log, *_statement_balances(ext))
         account = stored or acc_name
         if collect is not None and account:
             collect.setdefault((bank_name(bank), account), []).append((path, ext))
@@ -281,13 +281,26 @@ def _save(path: Path, bank, result, output: Path, log, account_hint="", collect=
     return all_ok
 
 
-def _to_library(bank, account, movements, pdf, log) -> str:
+def _statement_balances(ext) -> tuple:
+    """(opening, closing) balances the statement shows (None if it shows none). Same rules as comprobar():
+    without an opening balance, the balance of the first row minus its amount."""
+    movements = ext.movimientos
+    opening, closing = ext.saldo_inicial, ext.saldo_final
+    if opening is None and movements and movements[0].saldo is not None:
+        opening = movements[0].saldo - movements[0].importe
+    if closing is None and movements and movements[-1].saldo is not None:
+        closing = movements[-1].saldo
+    return opening, closing
+
+
+def _to_library(bank, account, movements, pdf, log, opening=None, closing=None) -> str:
     """Keeps the statement in the Library. Returns the account name used there ('' if not stored)."""
     try:
         import library
         if not library.enabled():
             return ""
-        new = library.add_statement(bank_name(bank), account, movements, Path(pdf))
+        new = library.add_statement(bank_name(bank), account, movements, Path(pdf), opening=opening,
+                                    closing=closing)
         return new[0]["account"] if new else ""
     except Exception as e:  # the Library never stops a conversion
         log(f"  (not saved in the Library: {type(e).__name__}: {e})")

@@ -341,7 +341,7 @@ function libraryPage() {
   const more = [["Show in folder", showFolder], ["Tags...", tags], ["Rename account...", rename], null, ["Remove", remove]];
   const el = h("section", { class: "page" },
     heading("Library", "All statements and CSV files by bank, account, year and month.",
-      "Every converted statement is kept here. A statement that covers several months is split by month. Converting the same PDF again replaces it (no duplicates).\n\nExport for Sage: select an account, a year, some months (Ctrl / Cmd + click selects several, Shift + click a range) or a whole bank, and press Export: you get ONE CSV per account, sorted by date.\n\nTags...: your own labels (e.g. 'Client X', 'Pending'); view the library grouped by tag. Write '-Pending' to remove a tag.\nSage ✓: marks the selected months as imported in Sage (column Sage), so nothing is imported twice. After 'Export for Sage' BankTools offers to mark them.\nClick a column title to sort by it (click again to reverse).\n\nRename account: give an account a clearer name, or move a statement whose account was not identified to the right account (write the same name to join them). BankTools remembers it.\n\nThe files are real folders: 'Show in folder' opens them. Settings > Library folder moves the library (e.g. to Documents or a shared drive)."),
+      "Every converted statement is kept here. A statement that covers several months is split by month. Converting the same PDF again replaces it (no duplicates).\n\nExport for Sage: select an account, a year, some months (Ctrl / Cmd + click selects several, Shift + click a range) or a whole bank, and press Export: you get ONE CSV per account, sorted by date.\n\nTags...: your own labels (e.g. 'Client X', 'Pending'); view the library grouped by tag. Write '-Pending' to remove a tag.\nSage ✓: marks the selected months as imported in Sage (column Sage), so nothing is imported twice. After 'Export for Sage' BankTools offers to mark them.\nClick a column title to sort by it (click again to reverse).\n\nBalances by year: select an account (or part of it) to see its balance at the start and end of every year and month, and which statement's own balance does not match the rows (where something is missing or repeated).\n\nRename account: give an account a clearer name, or move a statement whose account was not identified to the right account (write the same name to join them). BankTools remembers it.\n\nThe files are real folders: 'Show in folder' opens them. Settings > Library folder moves the library (e.g. to Documents or a shared drive)."),
     h("div", { class: "row" }, h("span", { class: "muted" }, "Search"), search, h("span", { class: "grow" }),
       h("span", { class: "muted" }, "Group by"), group, order),
     tableCard, empty, status,
@@ -349,6 +349,7 @@ function libraryPage() {
       h("button", { class: "btn primary", onclick: act(exportSage) }, "Export for Sage..."),
       h("button", { class: "btn", onclick: act(openViewer) }, "Open in Viewer"),
       h("button", { class: "btn", onclick: act(toggleSage) }, "Imported in Sage ✓ / ✗"),
+      h("button", { class: "btn", onclick: act(balances) }, "Balances by year"),
       moreButton(more)));
 
   const COLS = [["label", "Name", ""], ["rows", "Rows", "num"], ["net", "Net", "num"], ["period", "Dates", ""],
@@ -408,7 +409,7 @@ function libraryPage() {
           e.preventDefault();
           if (!st.sel.has(n.id)) { st.sel = new Set([n.id]); render(); }
           showMenu(e.clientX, e.clientY, [["Open in Viewer", openViewer], ["Export for Sage...", exportSage],
-            ["Imported in Sage ✓ / ✗", toggleSage], null, ...more]);
+            ["Imported in Sage ✓ / ✗", toggleSage], ["Balances by year", balances], null, ...more]);
         },
       }, cells));
       if (!n.leaf && isOpen(n)) add(n.children, depth + 1);
@@ -477,6 +478,50 @@ function libraryPage() {
   }
   const leafIds = (n) => (n.leaf ? [n.path] : n.children.flatMap(leafIds));
   async function showFolder() { await api("library_show_folder", chosen()); }
+  async function balances() {
+    const r = await api("library_balances", chosen());
+    const num = (v, cls = "") => h("td", { class: "num " + cls }, v);
+    const th = (t, cls = "") => h("th", { class: cls }, t);
+    const yearRows = [];
+    for (const y of r.years) {
+      const months = y.months.map((m) => h("tr", { hidden: true, class: "month-of-" + y.year },
+        h("td", { style: "padding-left: 28px" }, m.label), num(m.rows), num(m.in), num(m.out), num(m.net), num(m.start), num(m.end)));
+      const arrow = h("span", { class: "toggle" }, "▸");
+      yearRows.push(h("tr", {
+        style: "cursor: pointer", title: "Click to see the months",
+        onclick: () => { const open = arrow.textContent === "▸"; arrow.textContent = open ? "▾" : "▸"; months.forEach((t) => { t.hidden = !open; }); },
+      }, h("td", {}, arrow, h("b", {}, String(y.year))), num(y.rows), num(y.in), num(y.out), num(y.net), num(y.start), h("td", { class: "num" }, h("b", {}, y.end))), months);
+    }
+    const years = h("table", { class: "grid" },
+      h("thead", {}, h("tr", {}, th("Year"), th("Rows", "num"), th("Money in", "num"), th("Money out", "num"), th("Net", "num"),
+        th("Balance at start", "num"), th("Balance at end", "num"))), h("tbody", {}, yearRows));
+    const known = r.statements.some((s) => s.bank_opening || s.bank_closing);
+    const stmts = h("table", { class: "grid" },
+      h("thead", {}, h("tr", {}, th("Statement"), th("From"), th("To"), th("Rows", "num"), th("Statement opening", "num"),
+        th("Library before", "num"), th("Statement closing", "num"), th("Library after", "num"), th("Difference", "num"))),
+      h("tbody", {}, r.statements.map((s) => h("tr", { class: s.problem ? "warn" : "", title: s.problem || null },
+        h("td", {}, (s.problem ? "⚠ " : "") + s.source), h("td", {}, s.first), h("td", {}, s.last), num(s.rows),
+        num(s.bank_opening), num(s.before), num(s.bank_closing), num(s.after), num(s.diff_closing || s.diff_opening, s.problem ? "warn" : "")))));
+    const result = r.first_problem
+      ? h("p", { class: "warn" }, "⚠ First difference found: " + r.first_problem)
+      : known ? h("p", { class: "ok" }, "✓ Every balance shown in the statements matches the Library rows.")
+        : null;
+    const body = h("div", {},
+      h("p", {}, `${r.bank} – ${r.account}: ${r.rows} rows, balance now ${r.end}. The balance is the sum of every row in the Library up to that moment (oldest first), so it is the bank balance only if the oldest row is the first money of the account (e.g. the "Saldo inicial" of the Excel). Click a year to see its months.`),
+      h("div", { class: "table-wrap" }, years),
+      h("h4", {}, "Statements"),
+      h("p", { class: "muted" }, known
+        ? "Each statement's own opening and closing balance compared with the sum of the Library rows. The first statement with a difference shows where rows are missing or repeated (before it: a missing statement or month)."
+        : "Convert the statements again (BankTools 3.0.7 or newer) to compare each one with the balance it shows: that tells exactly which statement or month is wrong."),
+      result,
+      h("div", { class: "table-wrap" }, stmts));
+    const save = await ui.modal(`Balances by year – ${r.account}`, body,
+      [{ label: "Save as CSV...", value: true }, { label: "Close", value: false, primary: true }], { size: "wide", cancel: false });
+    if (save) {
+      const res = await api("library_balances_save", r.bank, r.account);
+      if (!res.cancelled) status.textContent = "Balances saved in " + res.file;
+    }
+  }
   async function openViewer() {
     const res = await api("library_open", chosen());
     go("viewer", res.csv, res.pdf);

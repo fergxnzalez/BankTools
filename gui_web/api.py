@@ -334,6 +334,30 @@ class Api:
                 "warnings": [f"{d['file'].name}: {d['repeated']} row(s) appear in two statements (same period "
                              "twice?)." for d in done if d["repeated"]]}
 
+    def library_balances(self, node_ids) -> dict:
+        """Balances by year / month / statement of the selected account (always its whole history:
+        a balance needs every row before it)."""
+        import library
+        chosen = self._chosen(node_ids)
+        accounts = sorted({(e["bank"], e["account"]) for e in chosen})
+        if len(accounts) > 1:
+            raise ValueError("Select one account (or a year, month or statement of it) to see its balances.")
+        bank, account = accounts[0]
+        return library.balance_report(bank, account)
+
+    def library_balances_save(self, bank, account) -> dict:
+        import library
+        report = library.balance_report(bank, account)
+        target = self._dialogs.save("Save the balances", f"Balances_{library.safe_name(bank)}_"
+                                    f"{library.safe_name(account)}.csv", ("CSV (*.csv)",))
+        if not target:
+            return {"cancelled": True}
+        target = Path(target)
+        if target.suffix.lower() != ".csv":
+            target = target.with_suffix(".csv")
+        library.balance_report_csv(report, target)
+        return {"file": str(target)}
+
     def library_set_sage(self, node_ids, imported=None) -> str:
         """imported None = toggle (✓ if any is not marked yet)."""
         import library

@@ -456,6 +456,41 @@ class LibraryTests(unittest.TestCase):
         from bancos.comun import Movimiento
         return [Movimiento(d, desc, D(a), None, f'Page {n}, line 1') for n, (d, desc, a) in enumerate(rows, 1)]
 
+    def test_balance_report_by_year_and_statement(self):
+        """3.0.7: balances of an account by year / month, and the first statement whose own balance
+        differs from the Library rows (here: one row missing between the Excel and the PDFs)."""
+        lib = self.lib
+        lib.add_statement('HSBC Premier', 'EUR', self.moves(('03/01/2018', 'saldo inicial', '1000.00'),
+                                                            ('10/06/2018', 'A', '-100.00'),
+                                                            ('20/12/2018', 'B', '50.00')),
+                          self.pdf('ledger.xlsx', b'xlsx'), opening=D('0'), closing=D('950'))
+        lib.add_statement('HSBC Premier', 'EUR', self.moves(('05/01/2019', 'C', '-20.00'),
+                                                            ('25/01/2019', 'D', '5.00')),
+                          self.pdf('Jan.pdf', b'%PDF jan'), opening=D('950'), closing=D('935'))
+        # February opens with 900: 35 are missing in the Library between January and February
+        lib.add_statement('HSBC Premier', 'EUR', self.moves(('10/02/2019', 'E', '-10.00')),
+                          self.pdf('Feb.pdf', b'%PDF feb'), opening=D('900'), closing=D('890'))
+        lib.add_statement('HSBC Premier', 'EUR', self.moves(('10/03/2019', 'F', '-5.00')),
+                          self.pdf('Mar.pdf', b'%PDF mar'), opening=D('890'), closing=D('885'))
+        lib.add_statement('HSBC Premier', 'USD', self.moves(('10/03/2019', 'X', '7.00')), self.pdf('Mar.pdf', b'%PDF mar'))
+        r = lib.balance_report('HSBC Premier', 'EUR')
+        self.assertEqual(r['rows'], 7)
+        self.assertEqual([(y['year'], y['rows'], y['start'], y['end'], y['net']) for y in r['years']],
+                         [(2018, 3, '0.00', '950.00', '950.00'), (2019, 4, '950.00', '920.00', '-30.00')])
+        self.assertEqual([(m['label'], m['end']) for m in r['years'][1]['months']],
+                         [('01 Jan', '935.00'), ('02 Feb', '925.00'), ('03 Mar', '920.00')])
+        self.assertEqual([s['source'] for s in r['statements']], ['ledger.xlsx', 'Jan.pdf', 'Feb.pdf', 'Mar.pdf'])
+        self.assertEqual([bool(s['problem']) for s in r['statements']], [False, False, True, False])
+        self.assertTrue(r['first_problem'].startswith('Feb.pdf'))
+        self.assertIn('-35.00', r['first_problem'])
+        self.assertIn('after Jan.pdf', r['first_problem'])
+        out = Path(self.tmp.name) / 'balances.csv'
+        lib.balance_report_csv(r, out)
+        text = out.read_text(encoding='utf-8-sig')
+        self.assertIn('2019,02 Feb,1,0.00,-10.00,-10.00,935.00,925.00', text)
+        with self.assertRaises(lib.LibraryError):
+            lib.balance_report('HSBC Premier', 'Nothing')
+
     def test_split_by_month_replace_and_export(self):
         lib = self.lib
         jan = self.pdf('Jan.pdf', b'%PDF jan')
@@ -739,14 +774,15 @@ class HsbcExcelTests(unittest.TestCase):
         self.assertTrue(hsbc_excel.detectar_excel(sheets, Path('Ledger.xlsx')))
         [ext] = hsbc_excel.leer_excel(sheets)
         got = [(m.fecha, m.descripcion, m.importe) for m in ext.movimientos]
-        self.assertEqual(got, [('07/01/2011', 'intereses', D('0.28')),
+        self.assertEqual(got, [('03/01/2011', 'saldo inicial', D('1000.00')),    # a transaction (3.0.7)
+                               ('07/01/2011', 'intereses', D('0.28')),
                                ('20/01/2011', 'transferencia', D('430.00')),
                                ('20/01/2011', 'transferencia', D('-430.00')),
                                ('20/01/2011', 'intereses', D('0.66')),
                                ('05/02/2011', 'cambio', D('50.00')),
                                ('05/02/2011', 'cambio', D('-20.50')),
                                ('09/02/2011', 'tarjeta marzo - nota del cliente', D('-9830.30'))])
-        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('1000'), D('-8799.86')))
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('0'), D('-8799.86')))
         self.assertTrue(any('no date' in n for n in ext.notas))
         self.assertFalse(any('SALDOS' in n for n in ext.notas))             # SALDOS matches the rows
 
@@ -778,7 +814,8 @@ class HsbcExcelTests(unittest.TestCase):
                               'HSBC Premier_HKD Savings_2011-01_to_2011-02.csv',
                               'HSBC Premier_USD_2011-01_to_2011-02.csv'])
             rows = (tmp / 'out' / 'HSBC Premier_USD_2011-01_to_2011-02.csv').read_text().splitlines()
-            self.assertEqual(rows[2:4], ['20/01/2011,transferencia,430.00', '20/01/2011,transferencia,-430.00'])
+            self.assertEqual(rows[1], '03/01/2011,saldo inicial,1000.00')       # first row of the sheet
+            self.assertEqual(rows[3:5], ['20/01/2011,transferencia,430.00', '20/01/2011,transferencia,-430.00'])
             self.assertEqual({(e['bank'], e['account']) for e in library.entries()},
                              {('HSBC Premier', a) for a in ('HKD Savings', 'HKD Current', 'EUR', 'USD')})
             # the Viewer only shows PDFs: the Excel is never offered as the statement of a row
@@ -807,8 +844,8 @@ class HsbcExcelTests(unittest.TestCase):
         sheets = read_excel(tmp / 'HSBC.xls')
         self.assertTrue(hsbc_excel.detectar_excel(sheets, tmp / 'HSBC.xls'))
         [ext] = hsbc_excel.leer_excel(sheets)
-        self.assertEqual(len(ext.movimientos), 7)
-        self.assertEqual(ext.movimientos[0].fecha, '07/01/2011')
+        self.assertEqual(len(ext.movimientos), 8)
+        self.assertEqual(ext.movimientos[0].fecha, '03/01/2011')
 
 
 class ReaderFallbackAndProblemsTests(unittest.TestCase):

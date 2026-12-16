@@ -1,5 +1,15 @@
 # BankTools – changes
 
+## 3.0.7
+- HSBC Premier Excel: the first row with an amount ("Saldo inicial") is now a transaction in the CSV
+  and the Library. Before, it was only used as the opening balance and was missing, so the account
+  did not add up to the bank balance. Convert the Excel again.
+- Library > "Balances by year" (also with right click): for the selected account, the balance at the
+  start and end of every year and month, money in / out and net, from all its rows. It also compares
+  every statement with the opening and closing balance the statement itself shows, and points to the
+  first statement where they differ (rows missing or repeated before it). "Save as CSV..." saves it.
+  The statement check needs the statements converted with 3.0.7 or newer (convert them again).
+
 ## 3.0.6
 - CSV files are now safe for Sage: the Description only has plain ASCII characters (accents are
   removed, broken characters like "√≥" are repaired, "€" becomes "EUR"), with no commas, quotes or

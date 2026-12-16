@@ -9,7 +9,8 @@ Una hoja por cuenta ("hkd savings", "hkd current", "eur", "usd"...). En cada hoj
 - DEBE = entra dinero (+), HABER = sale dinero (-). Si una fila tiene las dos, son DOS movimientos.
 - Todas las hojas comparten las mismas fechas y conceptos: en cada hoja solo cuentan las filas con
   importe en DEBE o HABER.
-- "Saldo inicial" no es un movimiento: es el saldo de apertura (como el B/F BALANCE de los PDF).
+- "Saldo inicial" es un movimiento más (3.0.7): es el primer dinero de la cuenta y tiene que estar en
+  el CSV para que la suma cuadre con el saldo del banco. El saldo de apertura queda en 0.
 - No hay columna de saldo: cada movimiento sale tal cual, sin sumarse con otros.
 - Una fila con importe pero sin fecha (entre filas con fecha) usa la fecha de la fila de arriba y
   se avisa en el registro. Lo que hay debajo de la última fecha (totales, SALDOS) no se lee.
@@ -151,11 +152,13 @@ def leer_excel(hojas: dict, ruta=None) -> list[Extracto]:
             if nota is not None and str(nota).strip():
                 concepto = limpiar(f"{concepto} - {nota}" if concepto else str(nota))
             if _SALDO_INICIAL.search(concepto) and not ext.movimientos and saldo_inicial is None:
-                saldo_inicial = (debe or 0) - (haber or 0)
-                continue
+                saldo_inicial = Decimal("0")     # the row is still a transaction (3.0.7), see below
             for importe in ((debe, 1), (haber, -1)):
                 if importe[0]:
                     ext.movimientos.append(Movimiento(fecha, concepto, importe[0] * importe[1], None, donde))
+        # 3.0.7: "Saldo inicial" is a transaction like the others (the first money of the account):
+        # before, it was only the opening balance and that row was missing from the CSV and the Library,
+        # so the account never added up to the bank's balance. The opening balance is then 0.
         ext.saldo_inicial = saldo_inicial
         neto = sum((m.importe for m in ext.movimientos), Decimal("0"))
         if saldo_inicial is not None:
