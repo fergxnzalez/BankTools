@@ -516,7 +516,9 @@ def anonymize_csv(source, destination=None, seed=None) -> Path:
     writer = csv.writer(out, delimiter=dialect.delimiter, lineterminator="\r\n")
     for i, row in enumerate(rows):
         writer.writerow(row if i == 0 else [anon.text(c) if c.strip() else c for c in row])
-    destination.write_text(out.getvalue(), encoding="utf-8")
+    # newline="": the rows already end in \r\n; without it Windows writes \r\r\n (an empty line after each row)
+    with open(destination, "w", encoding="utf-8", newline="") as f:
+        f.write(out.getvalue())
     return destination
 
 

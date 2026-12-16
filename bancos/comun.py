@@ -20,6 +20,43 @@ def recortar(texto: str, maximo: int = MAX_CARACTERES_DESCRIPCION) -> str:
     return (texto[:corte] if corte > 0 else texto[:maximo]).rstrip()
 
 
+SIN_DESCRIPCION = "No description"
+_SIMBOLOS = {"€": " EUR ", "£": " GBP ", "¥": " JPY ", "º": "o", "ª": "a", "ß": "ss",
+             "æ": "ae", "Æ": "AE", "ø": "o", "Ø": "O", "đ": "d", "ł": "l", "Ł": "L", "–": "-", "—": "-",
+             "‘": "'", "’": "'", "“": '"', "”": '"', "…": "..."}
+
+
+def _reparar_mojibake(texto: str) -> str:
+    """'Direcci√≥n' / 'DirecciÃ³n' (UTF-8 leído como Mac Roman / Windows-1252) -> 'Dirección'."""
+    for codificacion in ("mac_roman", "cp1252"):
+        try:
+            arreglado = texto.encode(codificacion).decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+        if arreglado != texto:
+            return arreglado
+    return texto
+
+
+def descripcion_csv(texto) -> str:
+    """Descripción que acepta el programa de contabilidad (Sage): solo ASCII (ó -> o, € -> EUR),
+    sin '????' (letras que el archivo original ya había perdido), sin caracteres de control,
+    nunca vacía y como mucho MAX_CARACTERES_DESCRIPCION caracteres."""
+    import unicodedata
+    texto = _reparar_mojibake(str(texto or ""))
+    texto = "".join(_SIMBOLOS.get(c, c) for c in texto)
+    texto = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    texto = re.sub(r"\?{2,}", " ", texto)
+    texto = re.sub(r"[\x00-\x1f\x7f]", " ", texto)
+    # Sin comas, comillas ni ';': así ninguna fila necesita ir entre comillas y cada fila
+    # tiene siempre exactamente 3 columnas, aunque el importador no entienda las comillas.
+    texto = re.sub(r'[,;"]', " ", texto)
+    texto = limpiar(texto)
+    if not re.search(r"[A-Za-z0-9]", texto):
+        texto = SIN_DESCRIPCION
+    return recortar(texto)
+
+
 @dataclass
 class Movimiento:
     fecha: str                 # DD/MM/AAAA
@@ -111,7 +148,7 @@ def escribir_csv(ext: Extracto, ruta: Path) -> None:
         w = csv.writer(f, lineterminator="\r\n")
         w.writerow(["Date", "Description", "Amount"])
         for m in ext.movimientos:
-            w.writerow([m.fecha, recortar(m.descripcion), f"{m.importe:.2f}"])
+            w.writerow([m.fecha, descripcion_csv(m.descripcion), f"{m.importe:.2f}"])
 
 
 # --------------------------------------------------------------------------- ficheros que no son extractos

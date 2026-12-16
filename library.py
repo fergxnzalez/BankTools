@@ -144,13 +144,13 @@ def _page(donde) -> int | None:
 
 
 def _write_rows(path: Path, rows) -> None:
-    from bancos.comun import recortar
+    from bancos.comun import descripcion_csv
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f, lineterminator="\r\n")
         w.writerow(["Date", "Description", "Amount"])
         for r in rows:
-            w.writerow([r["date"], recortar(r["description"]), r["amount"]])
+            w.writerow([r["date"], descripcion_csv(r["description"]), r["amount"]])
 
 
 def _read_rows(path: Path) -> list[dict]:

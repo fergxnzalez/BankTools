@@ -683,6 +683,42 @@ def _hsbc_ledger_rows(currency_sheet=False):
             [None, None, None, 'OK']]
 
 
+class SageDescriptionTests(unittest.TestCase):
+    """The CSV Description column must be something Sage imports: ASCII, never empty."""
+
+    def test_cleaned(self):
+        from bancos.comun import descripcion_csv
+        self.assertEqual(descripcion_csv('Transferencia Dirección'), 'Transferencia Direccion')
+        self.assertEqual(descripcion_csv('Direcci√≥n'), 'Direccion')              # UTF-8 read as Mac Roman
+        self.assertEqual(descripcion_csv('DirecciÃ³n'), 'Direccion')              # UTF-8 read as Windows-1252
+        self.assertEqual(descripcion_csv('NO RECONOCIDA 2.886,00 € (VISA)'), 'NO RECONOCIDA 2.886 00 EUR (VISA)')
+        self.assertEqual(descripcion_csv('XXX P SHOP, NC "A";B'), 'XXX P SHOP NC A B')
+        self.assertEqual(descripcion_csv('pago ????'), 'pago')
+        self.assertEqual(descripcion_csv('Is it ok?'), 'Is it ok?')
+        self.assertEqual(descripcion_csv('?????'), 'No description')
+        self.assertEqual(descripcion_csv(''), 'No description')
+        self.assertEqual(descripcion_csv(None), 'No description')
+        self.assertEqual(descripcion_csv('a\tb\x00c'), 'a b c')
+        self.assertTrue(descripcion_csv('A' * 200).isascii())
+        self.assertLessEqual(len(descripcion_csv('word ' * 50)), 90)
+
+    def test_csv_file(self):
+        from bancos.comun import Extracto, Movimiento, escribir_csv
+        ext = Extracto(banco='HSBC Premier Excel', cuenta='hkd savings')
+        ext.movimientos = [Movimiento('13/01/2011', '', D('43071.30'), None, 'x'),
+                           Movimiento('12/12/2012', '?????', D('5821'), None, 'x'),
+                           Movimiento('30/07/2015', 'Cargo 2.886,00 € tarjeta', D('-54179'), None, 'x')]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'out.csv'
+            escribir_csv(ext, path)
+            data = path.read_bytes()
+        self.assertTrue(data.isascii())
+        self.assertEqual(data.decode().split('\r\n'), [
+            'Date,Description,Amount', '13/01/2011,No description,43071.30', '12/12/2012,No description,5821.00',
+            '30/07/2015,Cargo 2.886 00 EUR tarjeta,-54179.00', ''])
+        self.assertNotIn(b'"', data)
+
+
 class HsbcExcelTests(unittest.TestCase):
     """The client's Excel (.xls / .xlsx) with one sheet per HSBC account (fecha / concepto / debe / haber)."""
 
@@ -941,6 +977,16 @@ class StatementAnonymizerTests(unittest.TestCase):
             name, number, date, desc, amount = rows[1].split(',')
             self.assertEqual((name, number, desc, amount), ('Xxxx Xxxxx', 'X' * 10, 'Transfer from XXXX', '0.00'))
             self.assertTrue(date.startswith('2022-01-'))
+
+    def test_csv_no_empty_lines(self):
+        """Each row ends in a single \\r\\n (on Windows it used to be \\r\\r\\n: an empty line after each row)."""
+        from anonymize import anonymize_csv
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / 'out.csv'
+            src.write_bytes(b'Date,Description,Amount\r\n17/01/2011,Transfer,17840.99\r\n13/01/2011,,43071.30\r\n')
+            data = anonymize_csv(src, seed=1).read_bytes()
+            self.assertNotIn(b'\r\r', data)
+            self.assertEqual(data.count(b'\r\n'), 3)
 
     def test_pdf(self):
         try:
@@ -2032,7 +2078,7 @@ class StatementTests(unittest.TestCase):
             self.assertEqual((ok, bad), (1, 0), '\n'.join(log))
             data = (Path(folder) / 'out' / 'ADCB_Jan2022.csv').read_bytes()
             self.assertEqual(data, b'Date,Description,Amount\r\n05/01/2022,INWARD REMITTANCE FROM ACME,2500.00\r\n'
-                                   b'20/01/2022,"OUTWARD TRANSFER TO SUPPLIER, INC",-1200.00\r\n')
+                                   b'20/01/2022,OUTWARD TRANSFER TO SUPPLIER INC,-1200.00\r\n')
 
 
 class WebWindowTests(unittest.TestCase):

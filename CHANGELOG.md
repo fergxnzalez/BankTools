@@ -1,5 +1,12 @@
 # BankTools – changes
 
+## 3.0.6
+- CSV files are now safe for Sage: the Description only has plain ASCII characters (accents are
+  removed, broken characters like "√≥" are repaired, "€" becomes "EUR"), with no commas, quotes or
+  ";", and runs of "??" are removed. An empty description becomes "No description". This applies to
+  every bank, also the CSVs exported from the Library (export them again; no need to convert again).
+- Anonymizer: anonymized CSV files no longer have an empty line between rows on Windows.
+
 ## 3.0.5
 - Convert now also reads Excel files (.xls / .xlsx) of HSBC Premier accounts with one sheet per
   account (HKD Savings, HKD Current, EUR, USD...) and the columns fecha / concepto / debe / haber.
