@@ -718,6 +718,195 @@ def _hsbc_ledger_rows(currency_sheet=False):
             [None, None, None, 'OK']]
 
 
+WIO_FIRST_PAGE = [
+    '===== PAGE 1 =====',
+    'Wio Bank P.J.S.C.                Monthly statement',
+    'Summary of Accounts',
+    'Account          Account number   IBAN                          Currency  Closing balance',
+    'Current account  6135786121       AE07 0860 0000 0961 3578 6121 AED       12,500.00',
+    'Current account  6524199370       AE21 0860 0000 0965 2419 9370 USD       3,000.00',
+    'Current account  8349318589       AE33 0860 0000 0983 4931 8589 EUR       1,000.50',
+    'Summary of Savings',
+    'Saving space   Account number   Currency   Balance',
+    'Rainy day      8792674918       AED        5,000.00',
+    'Holiday        2053502521       AED        0.00',
+    'Dollar pot     7712345601       USD        250.00',
+    'Summary of Cards',
+    'Card 4321 1234 5678 9999  AED  0.00',
+]
+
+
+class WioAccountsTests(unittest.TestCase):
+    """3.0.8: Wio always gives 5 accounts: AED / USD / EUR Current and AED / USD Savings (every savings
+    account the bank opens, whatever its number, joined by currency)."""
+
+    def test_summary(self):
+        import account_names
+        s = account_names.wio_summary(WIO_FIRST_PAGE)
+        self.assertEqual(s['6135786121'], ('Current', 'AED'))
+        self.assertEqual(s['8349318589'], ('Current', 'EUR'))
+        self.assertEqual(s['8792674918'], ('Savings', 'AED'))
+        self.assertEqual(s['7712345601'], ('Savings', 'USD'))
+        self.assertFalse(any(n.startswith('4321') for n in s))                 # cards are not accounts
+        name = account_names.wio_account
+        self.assertEqual(name('6135786121', '', s), 'AED Current')
+        self.assertEqual(name('6524199370 USD', '', s), 'USD Current')
+        self.assertEqual(name('AE07 0860 0000 0961 3578 6121', '', s), 'AED Current')   # read as IBAN
+        self.assertEqual(name('2053502521', 'AED', s), 'AED Savings')
+        self.assertEqual(name('7712345601', '', s), 'USD Savings')
+        self.assertEqual(name('1111111111', 'AED Savings space', {}), 'AED Savings')    # Wio CSV type
+        self.assertEqual(name('EUR', '', s), 'EUR Current')                             # named by currency
+        self.assertIsNone(name('1111111111', '', s))                                    # unknown: kept
+        self.assertIsNone(name('1111111111', 'AED', s))
+
+    def test_savings_joined_in_one_account(self):
+        import library
+        import statements
+        from types import SimpleNamespace
+        from bancos.comun import Extracto, Movimiento
+        tmp = Path(tempfile.mkdtemp())
+        old = (library.DEFAULT_ROOT, library.LOCATION_FILE)
+        library.DEFAULT_ROOT, library.LOCATION_FILE = tmp / 'library', tmp / 'loc.txt'
+        pdf = tmp / 'Monthly statement (2024.11).pdf'
+        pdf.write_bytes(b'%PDF wio nov')
+        bank = SimpleNamespace(NOMBRE='Wio Bank (custom)')
+
+        def ext(number, opening, *rows):
+            e = Extracto(banco='Wio Bank', cuenta=number)
+            balance = D(opening)
+            for i, (date, amount) in enumerate(rows, 1):
+                balance += D(amount)
+                e.movimientos.append(Movimiento(date, f'Row {number}', D(amount), balance, f'Page 2, line {i}'))
+            e.saldo_inicial, e.saldo_final = D(opening), balance
+            return e
+
+        def read():
+            return [ext('6135786121', '20000', ('03/11/2024', '-2500'), ('20/11/2024', '-5000')),
+                    ext('8792674918', '0', ('03/11/2024', '2500'), ('15/11/2024', '2500')),
+                    ext('2053502521', '1000', ('10/11/2024', '-1000')),
+                    ext('7712345601', '0', ('12/11/2024', '250'))]
+        try:
+            # before 3.0.8 the accounts were kept with their numbers
+            for e in read():
+                library.add_statement('Wio Bank', e.cuenta, e.movimientos, pdf)
+            log, out = [], tmp / 'out'
+            out.mkdir()
+            ok = statements._save(pdf, bank, read(), out, log.append,
+                                  wio=__import__('account_names').wio_summary(WIO_FIRST_PAGE))
+            self.assertTrue(ok, '\n'.join(log))
+            self.assertEqual(sorted(p.name for p in out.glob('*.csv')),
+                             ['Monthly statement (2024.11)_AED Current.csv',
+                              'Monthly statement (2024.11)_AED Savings.csv',
+                              'Monthly statement (2024.11)_USD Savings.csv'])
+            rows = (out / 'Monthly statement (2024.11)_AED Savings.csv').read_text().splitlines()
+            self.assertEqual(rows[1:], ['03/11/2024,Row 8792674918,2500.00', '10/11/2024,Row 2053502521,-1000.00',
+                                        '15/11/2024,Row 8792674918,2500.00'])     # each row on its own, by date
+            accounts = sorted({e['account'] for e in library.entries()})
+            self.assertEqual(accounts, ['AED Current', 'AED Savings', 'USD Savings'])   # old names replaced
+            savings = library.select({'account': 'AED Savings'})
+            self.assertEqual((savings[0]['stmt_opening'], savings[0]['stmt_closing']), ('1000.00', '5000.00'))
+        finally:
+            library.DEFAULT_ROOT, library.LOCATION_FILE = old
+
+    def test_savings_account_that_does_not_add_up(self):
+        import statements
+        from types import SimpleNamespace
+        from bancos.comun import Extracto, Movimiento
+        good = Extracto(banco='Wio', cuenta='8792674918', saldo_inicial=D('0'), saldo_final=D('10'))
+        good.movimientos = [Movimiento('01/11/2024', 'A', D('10'), D('10'), 'Page 2, line 1')]
+        bad = Extracto(banco='Wio', cuenta='2053502521', saldo_inicial=D('0'), saldo_final=D('99'))
+        bad.movimientos = [Movimiento('02/11/2024', 'B', D('10'), D('10'), 'Page 3, line 1')]
+        joined = statements._join_wio([good, bad], __import__('account_names').wio_summary(WIO_FIRST_PAGE),
+                                      lambda *_: None)
+        self.assertEqual(len(joined), 1)
+        problems = statements.comprobar(joined[0])
+        self.assertTrue(problems and problems[0].startswith('Account 2053502521:'), problems)
+
+
+def _wio_real_header(currency, account_type, name, number):
+    """An account header as Wio PDFs really give it (layout of an anonymized statement, Nov 2024)."""
+    return [
+        '===== PÁGINA 2 =====',
+        '   ACCOUNT   STATEMENT                   ACCOUNT HOLDER NAME CURRENCY     INTEREST RATE',
+        '                                         ﺏﺎﺴﺤﻟﺍ ﺐﺣﺎﺻ ﻢﺳﺍ  ﺔﻠﻤﻌﻟﺍ          ﺓﺪﺋﺎﻔﻟﺍ ﻝﺪﻌﻣ',
+        f'   ﺏﺎﺴﺤﻟﺍ ﻒﺸﻛ                            JOHN SMITH        {currency}               0%   ',
+        '                                         DE LA CRUZ                               ',
+        '   FROM 01/11/2024 TO 30/11/2024                                                  ',
+        '                                         ACCOUNT TYPE                             ',
+        '                                         ﺏﺎﺴﺤﻟﺍ ﻉﻮﻧ                               ',
+        ' ' * 41 + account_type,
+        '   JOHN SMITH DE LA                                                               ',
+        '                                         ACCOUNT NAME                             ',
+        '   CRUZ                                  ﺏﺎﺴﺤﻟﺍ ﻢﺳﺍ                               ',
+        '   6740, Palm Jumeirah The Shoreline'.ljust(41) + name,
+        '   Dubai, UAE                            ACCOUNT NUMBER                           ',
+        '                                         ﺏﺎﺴﺤﻟﺍ ﻢﻗﺭ                               ',
+        '   429492'.ljust(41) + number,
+        '                                         IBAN                                     ',
+        '                                                          OPENING BALANCE CLOSING BALANCE',
+        '                                                               0          6,000,000',
+        '   26/11/2024 P123456789 From JOHN SMITH 367,000 367,000 ',
+    ]
+
+
+WIO_REAL = [
+    '===== PÁGINA 1 =====',
+    '   Summary of Accounts                                                            ',
+    '   ACCOUNT IBAN                  INTEREST RATE ACCOUNT OPENING          CLOSING BALANCE',
+    '   AE070860000009611111111         0%           19/11/2024                  0 AED ',
+    '   AE070860000009622222222         0%           01/11/2024             6,000,000 USD',
+    '   AE070860000009633333333         0%           15/11/2024                  0 EUR ',
+    '   Summary of Savings                                                             ',
+    '   ACCOUNT NAME   ACCOUNT NUMBER INTEREST RATE ACCOUNT OPENING ACCOUNT CLOSING CLOSING BALANCE',
+    '   WIO AED SAVINGS                                                                ',
+    '                  9644444444      6.68%        20/11/2024  18/09/2025  6,379,000 AED',
+    '   ACCOUNT                                                                        ',
+    '   WIO USD SAVINGS                                                                ',
+    '                  9655555555      9.68%        27/11/2024              6,000,000 USD',
+    '   ACCOUNT                                                                        ',
+    '   Wio Fixed Deposit fixed rate                                                   ',
+    '                  9666666666    1 AED = 0.3 pts 24/11/2024 14/05/2025 9,000,000 AED',
+    '   saver                                                                          ',
+    '   Wio Bank customer service at 600 500 946. Page 1 of 8',
+] + _wio_real_header('AED', 'CURRENT ACCOUNT', 'John Smith De La Cruz', '9611111111') \
+  + _wio_real_header('USD', 'CURRENT ACCOUNT', 'USD account', '9622222222') \
+  + _wio_real_header('EUR', 'CURRENT ACCOUNT', 'EUR account', '9633333333') \
+  + _wio_real_header('AED', 'FLEXIBLE SAVINGS', 'WIO AED SAVINGS ACCOUNT', '9644444444') \
+  + _wio_real_header('USD', 'FLEXIBLE SAVINGS', 'WIO USD SAVINGS ACCOUNT', '9655555555') \
+  + _wio_real_header('AED', 'FIXED DEPOSIT ACCOUNT', 'Wio Fixed Deposit fixed rate saver', '9666666666')
+
+
+class WioRealLayoutTests(unittest.TestCase):
+    """3.0.8, with the layout of a real (anonymized) Wio PDF: the current accounts only give an IBAN in
+    Summary of Accounts, but every account's own header says its currency, type, name and number."""
+
+    def test_accounts(self):
+        import account_names
+        s = account_names.wio_summary(WIO_REAL)
+        name = account_names.wio_account
+        for number, expected in [('9611111111', 'AED Current'), ('9622222222', 'USD Current'),
+                                 ('9633333333', 'EUR Current'), ('9644444444', 'AED Savings'),
+                                 ('9655555555', 'USD Savings'), ('9666666666', 'AED Savings')]:
+            self.assertEqual(name(number, '', s), expected, number)
+        self.assertNotIn('429492', s)                          # the postcode of the address is not an account
+        # readers that name the accounts by their name instead of their number
+        self.assertEqual(name('USD account', '', s), 'USD Current')
+        self.assertEqual(name('EUR account', '', s), 'EUR Current')
+        self.assertEqual(name('John Smith De La Cruz', '', s), 'AED Current')
+        self.assertEqual(name('WIO USD SAVINGS ACCOUNT', '', s), 'USD Savings')
+        self.assertEqual(name('Wio Fixed Deposit fixed rate saver', '', s), 'AED Savings')
+        self.assertEqual(name('AE070860000009622222222', '', s), 'USD Current')    # read as IBAN
+
+    def test_anonymized_numbers(self):
+        """Without numbers (as in the anonymized copy) the names still tell the accounts."""
+        import account_names
+        lines = [l.replace('96', 'XX') if 'ACCOUNT NUMBER' not in l else l for l in WIO_REAL]
+        lines = [re.sub(r'\b\d{10}\b', 'XXXXXXXXXX', l) for l in lines]
+        s = account_names.wio_summary(lines)
+        self.assertEqual(account_names.wio_account('USD account', '', s), 'USD Current')
+        self.assertEqual(account_names.wio_account('WIO AED SAVINGS ACCOUNT', '', s), 'AED Savings')
+
+
 class SageDescriptionTests(unittest.TestCase):
     """The CSV Description column must be something Sage imports: ASCII, never empty."""
 

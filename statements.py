@@ -106,6 +106,75 @@ def _without_time_deposits(bank, result, log=None, name=""):
     return kept if isinstance(result, list) or len(kept) != 1 else kept[0]
 
 
+def _join_wio(statements, summary, log, name=""):
+    """Wio: always the same 5 accounts (AED / USD / EUR Current, AED / USD Savings). Each account is
+    renamed with the summary of the statement (account_names.wio_summary) and the savings accounts of
+    one currency (the bank opens and closes them with new numbers) are joined in one. Each account is
+    checked on its own first (its balances), then the joined one keeps the sum of their balances.
+    An account that cannot be told (not in the summaries, no type / currency) keeps its name."""
+    import account_names
+    from dataclasses import replace
+    groups: dict[str, list] = {}
+    order = []
+    for ext in statements:
+        currency = getattr(ext, "divisa", "") or ""
+        was = f"{ext.cuenta}{' ' + currency if currency else ''}" if ext.cuenta else ""
+        target = account_names.wio_account(ext.cuenta, currency, summary)
+        if target is None:
+            if ext.cuenta:
+                log(f"  [NOTE] {name}: Wio account {was} not found in Summary of Accounts / Summary of "
+                    f"Savings: kept with its own name.")
+            order.append(ext)
+            continue
+        if target not in groups:
+            groups[target] = []
+            order.append(target)
+        groups[target].append((was, ext))
+    joined = []
+    for item in order:
+        if not isinstance(item, str):
+            joined.append(item)
+            continue
+        parts = groups[item]
+        new = Extracto(banco=parts[0][1].banco, cuenta=item)
+        new.divisa = ""
+        new.wio_was = [was for was, _ in parts if was]
+        if len(parts) == 1:
+            ext = parts[0][1]
+            new.movimientos, new.avisos = ext.movimientos, list(ext.avisos)
+            new.saldo_inicial, new.saldo_final = ext.saldo_inicial, ext.saldo_final
+            new.total_retiros, new.total_ingresos = ext.total_retiros, ext.total_ingresos
+            joined.append(new)
+            continue
+        openings, closings, rows = [], [], []
+        for was, ext in parts:
+            for problem in comprobar(ext) if (ext.movimientos or ext.avisos) else []:
+                new.avisos.append(f"Account {was}: {problem}")
+            opening, closing = _statement_balances(ext)
+            if not ext.movimientos and opening is None:
+                opening = closing
+            if not ext.movimientos and closing is None:
+                closing = opening
+            openings.append(opening)
+            closings.append(closing)
+            rows += [replace(m, saldo=None, donde=f"{was}: {m.donde}" if was else m.donde)
+                     for m in ext.movimientos]
+        new.movimientos = sorted(rows, key=lambda m: _date_key(m.fecha))       # stable: same day keeps order
+        new.saldo_inicial = sum(openings) if None not in openings else None
+        new.saldo_final = sum(closings) if None not in closings else None
+        log(f"  [JOINED] {name}: Wio {', '.join(new.wio_was)} -> {item}")
+        joined.append(new)
+    return joined
+
+
+def _date_key(fecha):
+    from datetime import datetime
+    try:
+        return datetime.strptime(fecha, "%d/%m/%Y")
+    except ValueError:
+        return datetime.max
+
+
 def _failing_accounts(result) -> tuple[int, int]:
     """(accounts that would NOT get a CSV, accounts that would) - same rules as _save."""
     statements = result if isinstance(result, list) else [result]
@@ -138,7 +207,7 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
                 _problem(path, NOT_RECOGNISED, "CSV format not recognised.", log)
                 return False
             return _save(path, bank, bank.leer_csv(rows), output, log, collect=collect,
-                         failed_accounts=failed_accounts)
+                         failed_accounts=failed_accounts, wio={})
         if path.suffix.lower() in EXCEL:
             from balances import read_excel
             sheets = read_excel(path)
@@ -171,6 +240,11 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
             from bancos import hsbc as _hsbc
             lines = _hsbc.sin_plazos(lines)
             text = "\n".join(lines)
+        wio = None
+        if re.search(r"WIO", text, re.I):
+            # Wio: which numbers are current / savings accounts (3.0.8, see _join_wio)
+            import account_names
+            wio = account_names.wio_summary(lines)
         candidates = [b for b in BANCOS if b.detectar(text)]
         if not candidates:
             log(f"  [ERROR] {path.name}: bank not recognised. A reader for it is needed.")
@@ -190,7 +264,7 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
                 if len(tried) > 1:
                     log(f"  (used {bank.NOMBRE}; also tried: {'; '.join(tried[:-1])})")
                 return _save(path, bank, result, output, log, account_hint=guess_account(lines), collect=collect,
-                             failed_accounts=failed_accounts, tried=tried)
+                             failed_accounts=failed_accounts, tried=tried, wio=wio)
             if best is None or (bad, -good) < best[2]:     # fewest failing, then most correct accounts
                 best = (bank, result, (bad, -good))
         if best is None:
@@ -198,7 +272,7 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
             _problem(path, OTHER_PROBLEM, "\n".join(tried), log, bank=bank_name(candidates[0]), tried=tried)
             return False
         return _save(path, best[0], best[1], output, log, account_hint=guess_account(lines), collect=collect,
-                     failed_accounts=failed_accounts, tried=tried)
+                     failed_accounts=failed_accounts, tried=tried, wio=wio)
     except Exception as e:  # never stop the whole batch because of one file
         log(f"  [ERROR] {path.name}: unexpected problem: {type(e).__name__}: {e}")
         _problem(path, OTHER_PROBLEM, f"Unexpected problem: {type(e).__name__}: {e}", log)
@@ -206,10 +280,14 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
 
 
 def _save(path: Path, bank, result, output: Path, log, account_hint="", collect=None, failed_accounts=None,
-          tried=()) -> bool:
-    """Checks every account and writes its CSV (or its error report)."""
+          tried=(), wio=None) -> bool:
+    """Checks every account and writes its CSV (or its error report).
+    wio: for Wio files, the accounts of its summaries ({} for none): see _join_wio."""
     # Some banks (Citigold, Wio, Standard Chartered) have several accounts in one file -> one CSV each
     statements = result if isinstance(result, list) else [result]
+    import account_names
+    if statements and (wio or (wio is not None and account_names.is_wio(bank_name(bank)))):
+        statements = _join_wio(statements, wio, log, path.name)
     if not statements:
         log(f"  [ERROR] {path.name} ({bank.NOMBRE}): no account found.")
         _problem(path, OTHER_PROBLEM, "No account found.", log, bank=bank_name(bank))
@@ -249,7 +327,8 @@ def _save(path: Path, bank, result, output: Path, log, account_hint="", collect=
             all_ok = False
             continue
 
-        stored = _to_library(bank, acc_name, ext.movimientos, path, log, *_statement_balances(ext))
+        stored = _to_library(bank, acc_name, ext.movimientos, path, log, *_statement_balances(ext),
+                             replaces=getattr(ext, "wio_was", ()))
         account = stored or acc_name
         if collect is not None and account:
             collect.setdefault((bank_name(bank), account), []).append((path, ext))
@@ -293,14 +372,15 @@ def _statement_balances(ext) -> tuple:
     return opening, closing
 
 
-def _to_library(bank, account, movements, pdf, log, opening=None, closing=None) -> str:
-    """Keeps the statement in the Library. Returns the account name used there ('' if not stored)."""
+def _to_library(bank, account, movements, pdf, log, opening=None, closing=None, replaces=()) -> str:
+    """Keeps the statement in the Library. Returns the account name used there ('' if not stored).
+    replaces: other names this account of the statement was stored with before (they are removed)."""
     try:
         import library
         if not library.enabled():
             return ""
         new = library.add_statement(bank_name(bank), account, movements, Path(pdf), opening=opening,
-                                    closing=closing)
+                                    closing=closing, replaces=replaces)
         return new[0]["account"] if new else ""
     except Exception as e:  # the Library never stops a conversion
         log(f"  (not saved in the Library: {type(e).__name__}: {e})")

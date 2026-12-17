@@ -1,5 +1,19 @@
 # BankTools – changes
 
+## 3.0.8
+- Wio: always the same 5 accounts, whatever the reader: AED Current, USD Current, EUR Current,
+  AED Savings and USD Savings. The numbers of each statement's "Summary of Accounts" (current accounts)
+  and "Summary of Savings" (the savings accounts the bank opens and closes with new numbers) tell
+  which is which; every savings account of one currency is joined into "<currency> Savings", each
+  transaction on its own row. Each savings account is still checked against its own balances first.
+  Each account's own header in the PDF (currency, account type, name, number) is also used, so the
+  current accounts are told even though Summary of Accounts only shows their IBAN, and readers that
+  name the accounts by their name ("USD account") work too. Fixed deposits listed in Summary of
+  Savings go into the savings account of their currency.
+  An account that is in neither summary keeps its name (the Convert log says so).
+  Convert the Wio statements again: in the Library, the accounts stored with their numbers are
+  replaced by these 5.
+
 ## 3.0.7
 - HSBC Premier Excel: the first row with an amount ("Saldo inicial") is now a transaction in the CSV
   and the Library. Before, it was only used as the opening balance and was missing, so the account

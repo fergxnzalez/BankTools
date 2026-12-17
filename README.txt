@@ -98,7 +98,8 @@ Supported banks
   Credit Card          account. Purchases and charges are negative, "CR" lines (payments to the card,
                        refunds) positive. Date = post date. The amount in foreign currency stays in
                        the description. Previous balance + transactions = statement balance.
-  Wio                  the bank's CSV, one CSV per account (and currency)
+  Wio                  the bank's CSV, one CSV per account: AED / USD / EUR Current and
+                       AED / USD Savings (all savings accounts of a currency joined)
 
 Scanned Emirates NBD statements (local AI)
 - Open LM Studio, load a vision model and set the server to Running (Developer tab,

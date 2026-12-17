@@ -238,9 +238,11 @@ def account_for(digest: str, bank: str, account: str) -> str:
 
 
 def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | None = None,
-                  opening=None, closing=None) -> list[dict]:
+                  opening=None, closing=None, replaces=()) -> list[dict]:
     """Stores the statement (PDF once) and its rows split by month. Returns the new entries.
-    opening / closing: the balances the statement itself shows (3.0.7), kept for balance_report()."""
+    opening / closing: the balances the statement itself shows (3.0.7), kept for balance_report().
+    replaces: names the same statement's account was stored with before (3.0.8: the Wio accounts that
+    are now joined), removed as when the statement is converted again."""
     pdf = Path(pdf)
     digest = digest or sha1(pdf)
     bank, account = _names(bank, account)
@@ -251,8 +253,9 @@ def add_statement(bank: str, account: str, movements, pdf: Path, digest: str | N
     base = root()
     # same statement converted again: its previous files are replaced
     keep, old = [], []
+    names = {read_as} | {_names(bank, r)[1] for r in replaces if r}
     for e in data["entries"]:
-        (old if e["sha1"] == digest and e["bank"] == bank and e.get("read_as", e["account"]) == read_as
+        (old if e["sha1"] == digest and e["bank"] == bank and e.get("read_as", e["account"]) in names
          else keep).append(e)
     for e in old:
         (base / e["csv"]).unlink(missing_ok=True)
