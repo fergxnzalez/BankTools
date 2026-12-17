@@ -241,7 +241,7 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
             lines = _hsbc.sin_plazos(lines)
             text = "\n".join(lines)
         wio = None
-        if re.search(r"WIO", text, re.I):
+        if re.search(r"\bWIO\b", text, re.I):
             # Wio: which numbers are current / savings accounts (3.0.8, see _join_wio)
             import account_names
             wio = account_names.wio_summary(lines)

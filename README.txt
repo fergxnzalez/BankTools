@@ -98,7 +98,7 @@ Supported banks
   Credit Card          account. Purchases and charges are negative, "CR" lines (payments to the card,
                        refunds) positive. Date = post date. The amount in foreign currency stays in
                        the description. Previous balance + transactions = statement balance.
-  Wio                  the bank's CSV, one CSV per account: AED / USD / EUR Current and
+  Wio                  the monthly statement PDF or the bank's CSV, one CSV per account: AED / USD / EUR Current and
                        AED / USD Savings (all savings accounts of a currency joined)
 
 Scanned Emirates NBD statements (local AI)
@@ -310,7 +310,7 @@ Banks > Readers
   "Restore previous" goes back (the current one is kept too). For a built-in bank, the fixed reader
   is saved in custom_readers/ and used instead of the built-in one; "Restore previous" goes back to
   the built-in one. Readers that open the PDF directly (scanned / OCR: Emirates NBD, Standard
-  Chartered OCR, Citigold) and CSV readers (Wio) cannot be fixed with Claude.
+  Chartered OCR, Citigold) and CSV-only readers cannot be fixed with Claude.
 - Unknown bank: after a conversion with problems, BankTools offers to create the reader.
 
 Viewer tab

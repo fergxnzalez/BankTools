@@ -1,5 +1,13 @@
 # BankTools – changes
 
+## 3.0.9
+- Wio: BankTools now reads the monthly statement PDF itself (before, only the Wio CSV had a built-in
+  reader and the PDF said "bank not recognised. A reader for it is needed"). Every account of the PDF
+  (current, savings, fixed deposit) is read with its opening / closing balance; a table that goes on
+  to the next page stays in the same account, and every transaction is its own row.
+- Wio: fixed the 3.0.8 joining into the 5 accounts, which never ran for PDFs (a broken pattern in the
+  code). Convert the Wio PDFs again.
+
 ## 3.0.8
 - Wio: always the same 5 accounts, whatever the reader: AED Current, USD Current, EUR Current,
   AED Savings and USD Savings. The numbers of each statement's "Summary of Accounts" (current accounts)

@@ -907,6 +907,110 @@ class WioRealLayoutTests(unittest.TestCase):
         self.assertEqual(account_names.wio_account('WIO AED SAVINGS ACCOUNT', '', s), 'AED Savings')
 
 
+def _wio_pdf_account(page, currency, account_type, name, number, opening, closing, rows, more=()):
+    """An account of a Wio PDF as text (layout of the anonymized statement, Nov 2024)."""
+    head = _wio_real_header(currency, account_type, name, number)[:-3]
+    head[0] = f'===== PÁGINA {page} ====='
+    return head + [
+        '                                                          OPENING BALANCE CLOSING BALANCE',
+        '                                                          ﻲﺣﺎﺘﺘﻓﻻﺍ ﺪﻴﺻﺮﻟﺍ ﻲﻣﺎﺘﺨﻟﺍ ﺪﻴﺻﺮﻟﺍ',
+        f'                                                               {opening}          {closing}',
+        '                                                            Amount                ',
+        '                                                            (Incl. VAT) Balance   ',
+        '   Date    Ref. Number Description                                                ',
+        f'                                                            ﺔﺒﻳﺮﺿ ﻞﻣﺎﺷ) ﻎﻠﺒﻤﻟﺍ ({currency})',
+        '   ﺦﻳﺭﺎﺘﻟﺍ ﻲﻌﺟﺮﻤﻟﺍ ﻢﻗﺮﻟﺍ ﻒﺻﻮﻟﺍ                              (ﺔﻓﺎﻀﻤﻟﺍ ﺔﻤﻴﻘﻟﺍ ﺪﻴﺻﺮﻟﺍ',
+    ] + list(rows) + [
+        '   Please review this account statement and report any discrepancies ﺏﺎﺴﺤﻟﺍ ﻒﺸﻛ',
+        '   to raise a complaint, contact Wio Bank customer service at 600 500 946.',
+        f'                                                                          Page {page} of 8',
+    ] + list(more)
+
+
+WIO_PDF = WIO_REAL[:WIO_REAL.index('===== PÁGINA 2 =====')] \
+    + _wio_pdf_account(2, 'AED', 'CURRENT ACCOUNT', 'John Smith De La Cruz', '9611111111', '0', '0', [
+        '   02/11/2024 P100000001 From JOHN SMITH DE LA CRUZ PO B 367,000 367,000 ',
+        '   03/11/2024 P100000002 John Smith De La Cruz to WIO AED SAVINGS ACCOUNT -367,000 0',
+        '   20/11/2024 P100000003 USD to AED (rate: 3.67)            3,673,000 3,673,000   ',
+        '   21/11/2024 P100000004 John Smith De La Cruz to Wio Fixed Deposit fixed rate -3,673,000 0',
+        '                         saver',
+    ]) \
+    + _wio_pdf_account(3, 'USD', 'CURRENT ACCOUNT', 'USD account', '9622222222', '0', '1,000,000', [
+        '   03/11/2024 P200000001 From BC BUSINESS BANK (HK) (rate: 1.00) 2,000,000 2,000,000',
+        '   04/11/2024 P200000002 USD to AED (rate: 3.67)            -1,000,000 1,000,000  ',
+        '   05/11/2024 P200000003 USD account to WIO USD SAVINGS ACCOUNT -1,000,000 0      ',
+    ], more=[
+        '===== PÁGINA 4 =====',
+        '                                                            Amount                ',
+        '                                                            (Incl. VAT) Balance   ',
+        '   Date    Ref. Number Description                                                ',
+        '   ﺦﻳﺭﺎﺘﻟﺍ ﻲﻌﺟﺮﻤﻟﺍ ﻢﻗﺮﻟﺍ ﻒﺻﻮﻟﺍ                              (ﺔﻓﺎﻀﻤﻟﺍ ﺔﻤﻴﻘﻟﺍ ﺪﻴﺻﺮﻟﺍ',
+        '   26/11/2024 P200000004 From ACME TRADING COMPANY, LLC. (rate: 1.00) 1,000,095.68 1,000,095.68',
+        '   27/11/2024 P200000005 Swift International Transaction Fee -95.68 1,000,000',
+        '   Please review this account statement and report any discrepancies',
+        '                                                                          Page 4 of 8',
+    ]) \
+    + _wio_pdf_account(5, 'EUR', 'CURRENT ACCOUNT', 'EUR account', '9633333333', '0', '0', []) \
+    + _wio_pdf_account(6, 'AED', 'FLEXIBLE SAVINGS', 'WIO AED SAVINGS ACCOUNT', '9644444444', '0', '367,000', [
+        '   03/11/2024 P300000001 John Smith De La Cruz to WIO AED SAVINGS ACCOUNT 367,000 367,000',
+    ]) \
+    + _wio_pdf_account(7, 'USD', 'FLEXIBLE SAVINGS', 'WIO USD SAVINGS ACCOUNT', '9655555555', '0', '1,000,000', [
+        '   05/11/2024 P400000001 USD account to WIO USD SAVINGS ACCOUNT 1,000,000 1,000,000',
+    ]) \
+    + _wio_pdf_account(8, 'AED', 'FIXED DEPOSIT ACCOUNT', 'Wio Fixed Deposit fixed rate saver', '9666666666',
+                       '0', '3,673,000', [
+        '   21/11/2024 P500000001 John Smith De La Cruz to Wio Fixed Deposit 3,673,000 3,673,000',
+    ])
+
+
+class WioPdfReaderTests(unittest.TestCase):
+    """3.0.9: BankTools reads the Wio PDF itself (before, only the Wio CSV: 'a reader is needed')."""
+
+    def test_reads_every_account(self):
+        from bancos import BANCOS, wio
+        import statements
+        text = '\n'.join(WIO_PDF)
+        self.assertIn(wio, [b for b in BANCOS if b.detectar(text)])
+        exts = wio.leer(WIO_PDF)
+        self.assertEqual([e.cuenta for e in exts], ['9611111111', '9622222222', '9633333333', '9644444444',
+                                                    '9655555555', '9666666666'])
+        self.assertEqual(statements._failing_accounts(exts), (0, 5))   # all add up (EUR: no rows)
+        usd = exts[1]
+        self.assertEqual(len(usd.movimientos), 5)                       # the table goes on to page 4
+        self.assertEqual(usd.movimientos[3].descripcion, 'From ACME TRADING COMPANY, LLC. (rate: 1.00)')
+        self.assertEqual(exts[0].movimientos[3].descripcion,           # description on 2 lines
+                         'John Smith De La Cruz to Wio Fixed Deposit fixed rate saver')
+        self.assertEqual((usd.saldo_inicial, usd.saldo_final), (D('0'), D('1000000')))
+
+    def test_no_control_characters_in_the_code(self):
+        """3.0.8 shipped r"<backspace>WIO<backspace>" instead of r"\\bWIO\\b": Wio PDFs were never joined."""
+        here = Path(__file__).resolve().parent
+        for path in list(here.glob('*.py')) + list((here / 'bancos').glob('*.py')):
+            for n, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                self.assertIsNone(re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', line), f'{path.name}:{n}')
+
+    def test_converted_in_five_accounts(self):
+        import statements
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        pdf, out = tmp / 'Monthly statement (2024.11).pdf', tmp / 'out'
+        pdf.write_bytes(b'%PDF')
+        out.mkdir()
+        log = []
+        with mock.patch.object(statements, 'extract_lines', return_value=list(WIO_PDF)), \
+                mock.patch('library.enabled', return_value=False):
+            ok = statements.convert_file(pdf, out, log.append)
+        self.assertTrue(ok, '\n'.join(log))
+        self.assertEqual(sorted(p.name for p in out.glob('*.csv')),
+                         ['Monthly statement (2024.11)_AED Current.csv',
+                          'Monthly statement (2024.11)_AED Savings.csv',
+                          'Monthly statement (2024.11)_USD Current.csv',
+                          'Monthly statement (2024.11)_USD Savings.csv'])          # EUR: no transactions
+        rows = (out / 'Monthly statement (2024.11)_AED Savings.csv').read_text().splitlines()
+        self.assertEqual(rows[1:], ['03/11/2024,John Smith De La Cruz to WIO AED SAVINGS ACCOUNT,367000.00',
+                                    '21/11/2024,John Smith De La Cruz to Wio Fixed Deposit,3673000.00'])
+
+
 class SageDescriptionTests(unittest.TestCase):
     """The CSV Description column must be something Sage imports: ASCII, never empty."""
 
@@ -1159,9 +1263,11 @@ class BankRegistryTests(unittest.TestCase):
         bancos.recargar()
         self.assertIn(adcb, bancos.BANCOS)
         self.assertEqual(self.cr.can_fix(adcb), '')
+        from types import SimpleNamespace
         from bancos import citi, wio
         self.assertIn('opens the PDF directly', self.cr.can_fix(citi))
-        self.assertIn('CSV', self.cr.can_fix(wio))
+        self.assertIn('CSV', self.cr.can_fix(SimpleNamespace(detectar_csv=None, leer_csv=None)))
+        self.assertEqual(self.cr.can_fix(wio), '')        # 3.0.9: Wio also has a PDF reader
 
 
 class AnonymizerTests(unittest.TestCase):

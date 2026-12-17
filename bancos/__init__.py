@@ -10,7 +10,7 @@ import re
 from . import adcb, citi, citipb, citipb_summary, enbd, hsbc, hsbc_card, hsbc_excel, scb, scpb, wio
 
 # PDF (los de Citi Private Bank antes que citi: todos dicen "CITI"; SC Private Bank antes que scb)
-DE_SERIE = [adcb, enbd, scpb, scb, hsbc, hsbc_card, citipb, citipb_summary, citi]
+DE_SERIE = [adcb, enbd, scpb, scb, hsbc, hsbc_card, citipb, citipb_summary, citi, wio]
 # Lectores creados con Claude que ya tienen un lector de serie mejor: se dejan de usar
 SUSTITUIDOS = {nombre for b in DE_SERIE for nombre in getattr(b, "SUSTITUYE", ())}
 BANCOS: list = []
