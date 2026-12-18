@@ -27,6 +27,7 @@ Estructura ("Details of Your Accounts"), una tabla por cuenta y divisa:
 
 import re
 from decimal import Decimal
+from itertools import combinations
 
 from .comun import TOLERANCIA, Extracto, Movimiento, leer_importe, limpiar
 
@@ -43,7 +44,8 @@ RE_TITULO = re.compile(r"^\s*(?P<nombre>[A-Za-z][A-Za-z &'/.-]*?\bACCOUNT)\s+(?P
                        re.I)
 # Fecha de una fila: 28Sep2026 / 28 Sep 2026 / 300ct2026 (OCR: cero en vez de O)
 RE_FECHA = re.compile(r"^\s*(?P<d>\d{1,2})\s?(?P<m>[A-Za-z0]{3})\s?(?P<y>(?:19|20)\d{2})(?!\d)\s*(?P<resto>.*)$")
-RE_IMP = re.compile(r"(?<![\w.,-])-?\d{1,3}(?:,\d{3})*\.\d{2,3}(?:\s?(?:DR|CR))?(?![\d,]|\.\d)")
+# Importe: 1,234.56 / 0.000 / con DR-CR. También 1,234 (el OCR a veces se come los decimales).
+RE_IMP = re.compile(r"(?<![\w.,-])-?\d{1,3}(?:(?:,\d{3})*\.\d{2,3}|(?:,\d{3})+)(?:\s?(?:DR|CR))?(?![\d,]|\.\d)")
 RE_BF = re.compile(r"BALANCE\s*BROUGHT\s*FORWARD|B\s*/\s*F\s*BALANCE|OPENING\s*BALANCE", re.I)
 RE_CIERRE = re.compile(r"CLOSING\s*BALANCE|BALANCE\s*CARRIED\s*FORWARD|C\s*/\s*F\s*BALANCE", re.I)
 RE_RESUMEN = re.compile(r"Transaction\s*Summary", re.I)
@@ -75,6 +77,37 @@ def _fecha(m) -> str | None:
     return f"{int(m.group('d')):02d}/{mes:02d}/{m.group('y')}"
 
 
+def _cuadrar(ext: Extracto, dudosos: set[int]) -> None:
+    """Corrige signos con los saldos. Entre dos saldos conocidos, si las operaciones no cuadran y
+    cambiar el signo de una (o de dos) las hace cuadrar, se cambia: el OCR puede mover un importe de
+    columna, sobre todo el de las operaciones sin saldo de un día con varias. Si nada cuadra, no se
+    toca y comprobar() avisa."""
+    def resolver(tramo, previo, objetivo):
+        if previo is None or objetivo is None or not tramo:
+            return
+        dif = objetivo - (previo + sum(m.importe for m in tramo))
+        if abs(dif) <= TOLERANCIA:
+            return
+        # primero los importes que estaban bajo Balance, luego los sin saldo, por último el del saldo
+        orden = sorted(tramo, key=lambda m: (id(m) not in dudosos, m.saldo is not None))
+        for m in orden:
+            if abs(dif + 2 * m.importe) <= TOLERANCIA:
+                m.importe = -m.importe
+                return
+        for a, b in combinations(orden, 2):
+            if abs(dif + 2 * (a.importe + b.importe)) <= TOLERANCIA:
+                a.importe, b.importe = -a.importe, -b.importe
+                return
+
+    previo, tramo = ext.saldo_inicial, []
+    for m in ext.movimientos:
+        tramo.append(m)
+        if m.saldo is not None:
+            resolver(tramo, previo, m.saldo)
+            previo, tramo = m.saldo, []
+    resolver(tramo, previo, ext.saldo_final)
+
+
 def leer(lineas: list[str], ruta_pdf=None):
     cuentas: dict[str, Extracto] = {}
     orden: list[str] = []
@@ -87,6 +120,7 @@ def leer(lineas: list[str], ruta_pdf=None):
     ultima_fecha = None
     buscar_divisa = 0         # líneas tras la cabecera donde puede venir la divisa ("AED")
     pagina = 0
+    dudosos: set[int] = set()  # movimientos cuyo importe estaba bajo Balance (signo por los saldos)
 
     def cuenta() -> Extracto:
         div = divisa or nota_divisa or "AED"
@@ -109,32 +143,36 @@ def leer(lineas: list[str], ruta_pdf=None):
         dist = [abs(fin - c) for c in cols]
         return dist.index(min(dist))
 
-    def cerrar(fecha, texto, importes, donde):
-        """Cierra una operación con sus importes [(token, fin)]. Devuelve el movimiento (o None)."""
+    def cerrar(fecha, texto, importes, donde, textos=()):
+        """Cierra una operación con sus importes [(token, fin)]. Devuelve el último movimiento (o None).
+        Una línea con 3+ importes son varias operaciones del mismo día que el OCR ha puesto en la misma
+        línea: todas menos la última cifra son importes y la última es el saldo (textos = el texto entre
+        ellos). El signo sale de la columna; al final se corrige con los saldos (_cuadrar)."""
         ext = cuenta()
         saldo = None
+        ops = importes
         if len(importes) >= 2:
-            tok, fin = importes[0]
-            importe = _importe(tok)
-            es_deposito = columna(fin) == 0 or (columna(fin) == 2 and abs(fin - cols[0]) < abs(fin - cols[1]))
             saldo = _importe(importes[-1][0])
-        else:
-            tok, fin = importes[0]
-            k = columna(fin)
-            if k == 2:                       # solo hay saldo: la operación no tiene importe legible
+            ops = importes[:-1]
+        elif columna(importes[0][1]) == 2:
+            # Una sola cifra bajo Balance: o es un importe que el OCR ha desplazado a la derecha (lo normal
+            # en la operación sin saldo de un día con varias) o un saldo sin importe (si repite el saldo).
+            previo = ext.saldo_inicial
+            for m in ext.movimientos:
+                previo = m.saldo if m.saldo is not None else (None if previo is None else previo + m.importe)
+            if previo is not None and abs(_importe(importes[0][0]) - previo) <= TOLERANCIA:
                 ext.avisos.append(f"{donde}: transaction without amount ({limpiar(texto)}).")
                 return None
-            importe, es_deposito = _importe(tok), k == 0
-        importe = abs(importe) if es_deposito else -abs(importe)
-        previo = ext.saldo_inicial
-        for m in ext.movimientos:
-            previo = m.saldo if m.saldo is not None else (None if previo is None else previo + m.importe)
-        if saldo is not None and previo is not None:
-            # el signo que cuadra con el saldo (por si el OCR ha movido la columna)
-            if abs(previo + importe - saldo) > TOLERANCIA and abs(previo - importe - saldo) <= TOLERANCIA:
-                importe = -importe
-        mov = Movimiento(fecha, limpiar(texto) or "No description", importe, saldo, donde)
-        ext.movimientos.append(mov)
+        mov = None
+        for i, (tok, fin) in enumerate(ops):
+            k = columna(fin)
+            importe = abs(_importe(tok)) if k == 0 else -abs(_importe(tok))
+            desc = texto if i == 0 else (textos[i - 1] if i - 1 < len(textos) else "")
+            mov = Movimiento(fecha, limpiar(desc) or "No description", importe,
+                             saldo if i == len(ops) - 1 else None, donde)
+            if k == 2:
+                dudosos.add(id(mov))
+            ext.movimientos.append(mov)
         return mov
 
     for n, linea in enumerate(lineas, start=1):
@@ -152,9 +190,11 @@ def leer(lineas: list[str], ruta_pdf=None):
         mt = RE_TITULO.match(linea)
         if mt:
             soltar()
-            nombre = limpiar(mt.group("nombre"))
-            numero = re.sub(r"\s", "", mt.group("num"))
-            divisa, cols, pendiente, ultimo, ultima_fecha = "", None, None, None, None
+            nuevo = re.sub(r"\s", "", mt.group("num"))
+            if nuevo != numero:           # el título se repite al seguir la tabla en otra página
+                ultima_fecha = None
+            nombre, numero = limpiar(mt.group("nombre")), nuevo
+            divisa, cols, pendiente, ultimo = "", None, None, None
             continue
         mh = RE_CABECERA.match(linea)
         if mh:
@@ -186,6 +226,7 @@ def leer(lineas: list[str], ruta_pdf=None):
         encontrados = [m for m in RE_IMP.finditer(linea) if m.start() > cols[0] - 30]
         importes = [(m.group(), m.end()) for m in encontrados]
         texto = linea[:encontrados[0].start()] if encontrados else linea
+        entre = [linea[a.end():b.start()].strip() for a, b in zip(encontrados, encontrados[1:])]
 
         if RE_RESUMEN.search(texto):
             if len(importes) >= 2:
@@ -212,7 +253,7 @@ def leer(lineas: list[str], ruta_pdf=None):
                 pendiente, ultimo = None, None
                 continue
             if importes:
-                ultimo, pendiente = cerrar(fecha, texto, importes, donde), None
+                ultimo, pendiente = cerrar(fecha, texto, importes, donde, entre), None
             else:
                 pendiente, ultimo = [fecha, texto, donde], None
             continue
@@ -233,12 +274,15 @@ def leer(lineas: list[str], ruta_pdf=None):
         if pendiente:                     # descripción (y quizá importes) de la operación abierta
             pendiente[1] = f"{pendiente[1]} {texto.strip()}"
             if importes:
-                ultimo = cerrar(pendiente[0], pendiente[1], importes, pendiente[2])
+                ultimo = cerrar(pendiente[0], pendiente[1], importes, pendiente[2], entre)
                 pendiente = None
             continue
         if importes and ultima_fecha:     # otra operación del mismo día (sin repetir la fecha)
-            ultimo = cerrar(ultima_fecha, " ".join(suelto + [texto.strip()]), importes, donde)
+            ultimo = cerrar(ultima_fecha, " ".join(suelto + [texto.strip()]), importes, donde, entre)
             suelto = []
+            continue
+        if importes:                      # importes sin ninguna fecha antes: no se pierden en silencio
+            cuenta().avisos.append(f"{donde}: transaction without date ({limpiar(texto)}).")
             continue
         if ultimo is not None and re.search(r"[A-Za-z0-9]", texto):
             suelto.append(texto.strip())
@@ -247,6 +291,7 @@ def leer(lineas: list[str], ruta_pdf=None):
     resultado = []
     for clave in orden:
         ext = cuentas[clave]
+        _cuadrar(ext, dudosos)
         if ext.saldo_final is None and ext.movimientos and ext.movimientos[-1].saldo is not None:
             ext.saldo_final = ext.movimientos[-1].saldo
         resultado.append(ext)

@@ -1,5 +1,13 @@
 # BankTools – changes
 
+## 3.1.3
+- HSBC UAE: two (or more) transactions on the same date where only the last one shows a balance are
+  now all read, each with its own amount. Before, the one without a balance could be lost when the
+  OCR placed its amount under the Balance column, put both rows on one line, dropped its decimals or
+  when the table went on to a new page; then the closing balance did not add up and no CSV was made.
+- HSBC UAE: when the OCR moves an amount to the wrong column, its sign is corrected with the
+  balances. A row with amounts but no date before it is reported instead of being skipped silently.
+
 ## 3.1.2
 - New built-in reader: HSBC UAE (HSBC Bank Middle East, Premier / Private Banking). These statements
   are usually scanned: on the Mac they are read with the macOS OCR (3.1.1). Reads "Details of Your

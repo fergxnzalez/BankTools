@@ -1080,6 +1080,52 @@ class HsbcUaeTests(unittest.TestCase):
         self.assertEqual(ext.movimientos[2].descripcion, 'TRANSFER OUT REF 99')   # same day, no date
         self.assertEqual(ext.movimientos[3].donde.split(',')[0], 'Page 3')
 
+    def test_same_day_one_balance(self):
+        """3.1.3: two operations under one date, only the second with a balance. The OCR may push the
+        first amount under Balance, into the wrong column, onto one line or drop its decimals; a page
+        break may repeat the account title. Both operations must be read, each with its own amount."""
+        from bancos import hsbc_uae
+        from bancos.comun import comprobar
+        head = ['===== PAGE 2 =====',
+                '        GLOBAL MONEY ACCOUNT     061-123456-043 IBAN - AE07',
+                '        Date    Transaction Details             Deposits Withdrawals   Balance',
+                '                                                                       AED',
+                '      28Sep2026 BALANCE BROUGHT FORWARD                              1,020,000.00']
+        tail = ['                CLOSING BALANCE                                      1,003,000.00',
+                '                                                                    P.O. Box : 66']
+        two = '                PAYMENT TWO                                   1,000.00 1,003,000.00'
+        cases = {
+            'amount only': ['       30Oct2026 PAYMENT ONE                                  16,000.00', two],
+            'pushed under Balance': [
+                '       30Oct2026 PAYMENT ONE BY 061-123456-043 LONG TEXT FROM OCR   16,000.00', two],
+            'wrong column': ['       30Oct2026 PAYMENT ONE                    16,000.00', two],
+            'one OCR line': ['       30Oct2026 PAYMENT ONE  16,000.00  PAYMENT TWO  1,000.00 1,003,000.00'],
+            'no decimals': ['       30Oct2026 PAYMENT ONE                                  16,000',
+                            two],
+            'page break': ['       30Oct2026 PAYMENT ONE                                  16,000.00',
+                           '===== PAGE 3 =====',
+                           '        GLOBAL MONEY ACCOUNT     061-123456-043 IBAN - AE07',
+                           '        Date    Transaction Details             Deposits Withdrawals   Balance',
+                           two],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                ext = hsbc_uae.leer(head + rows + tail)[0]
+                self.assertEqual([(m.fecha, m.importe) for m in ext.movimientos],
+                                 [('30/10/2026', D('-16000')), ('30/10/2026', D('-1000'))])
+                self.assertEqual([m.descripcion.split()[:2] for m in ext.movimientos],
+                                 [['PAYMENT', 'ONE'], ['PAYMENT', 'TWO']])
+                self.assertEqual(comprobar(ext), [])
+        # a deposit and a withdrawal the same day: the column sign is kept when it adds up
+        ext = hsbc_uae.leer(head + ['       30Oct2026 SALARY                         20,000.00',
+                                    '                PAYMENT                                     37,000.00 1,003,000.00']
+                            + tail)[0]
+        self.assertEqual([m.importe for m in ext.movimientos], [D('20000.00'), D('-37000.00')])
+        # a figure under Balance that repeats the balance is not an operation
+        ext = hsbc_uae.leer(head + ['       30Oct2026 NOTE                                                1,020,000.00']
+                            + tail)[0]
+        self.assertEqual(ext.movimientos, [])
+
     def test_converted(self):
         import statements
         from unittest import mock
