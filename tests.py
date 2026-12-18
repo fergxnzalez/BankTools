@@ -1011,6 +1011,94 @@ class WioPdfReaderTests(unittest.TestCase):
                                     '21/11/2024,John Smith De La Cruz to Wio Fixed Deposit,3673000.00'])
 
 
+# HSBC UAE statement as the macOS OCR gives it (layout of the client's anonymized text, invented figures
+# that add up). Page 2 holds the table; it goes on to page 3; "0ct" = OCR reading O as zero.
+HSBC_UAE_OCR = [
+    '===== PAGE 1 =====',
+    '      MD HSBC',
+    '                                                         Premier Private Banking',
+    '          Branch: 061                       Branch Number: 061',
+    '                                             STATEMENT DATE           30OCT2026',
+    '        ACCOUNTS AND  Currency   Account Number  Credit Limit Balance AED Equivalent',
+    '        INVESTMENTS                                        (DR=Debit)   (DR=Debit)',
+    '       GLOBAL MONEY ACCOUNT AED   061-123456-043           1,000,000.00 1,000,000.00',
+    '                       BHD                                     0.000       0.00',
+    '       EMIRATES PLATINUM AED    1234 5678 9012 3456 259,000 37,433.03DR 37,433.03DR',
+    '                                                                   P.O. Box : 66',
+    '                      This is a system generated statement and does not require signature',
+    '===== PAGE 2 =====',
+    '              • HSBC',
+    '                                              Page 2 of 4',
+    '       The following statement contains only AED transactions on your Global Money Account.',
+    '                                 Details of Your Accounts',
+    '        GLOBAL MONEY ACCOUNT     061-123456-043 IBAN - AE070200000061123456043',
+    '        Date    Transaction Details             Deposits Withdrawals   Balance',
+    '                                                                      (DR=Debit)',
+    '                                                                       AED',
+    '      28Sep2026 BALANCE BROUGHT FORWARD                              1,020,000.00',
+    '       30Oct2026 PAYMENT BY 061-123456-043',
+    '                TO 1234 5678 9012 3456',
+    '                REF CARD-03455                              16,823.16 1,003,176.84',
+    '       31Oct2026 SALARY ACME LLC                 430.00               1,003,606.84',
+    '                TRANSFER OUT',
+    '                REF 99                                         430.00  1,003,176.84',
+    '                                                                    P.O. Box : 66',
+    '===== PAGE 3 =====',
+    '              • HSBC',
+    '                                              Page 3 of 4',
+    '        Date    Transaction Details             Deposits Withdrawals   Balance',
+    '                                                                       AED',
+    '       31 0ct 2026 ATM WITHDRAWAL                               3,176.84 1,000,000.00',
+    '                CLOSING BALANCE                                      1,000,000.00',
+    '                Transaction Summary             430.00      20,430.00',
+    '                Transaction Count',
+    '                      This is a system generated statement and does not require signature',
+]
+
+
+class HsbcUaeTests(unittest.TestCase):
+    """3.1.2: HSBC UAE (scanned PDF read with the macOS OCR)."""
+
+    def test_reader(self):
+        from bancos import BANCOS, hsbc, hsbc_uae
+        from bancos.comun import comprobar
+        text = '\n'.join(HSBC_UAE_OCR)
+        detected = [b for b in BANCOS if b.detectar(text)]
+        self.assertEqual(detected[0], hsbc_uae)
+        self.assertNotIn(hsbc, detected)
+        exts = hsbc_uae.leer(HSBC_UAE_OCR)
+        self.assertEqual(len(exts), 1)                 # the summary and the card are not accounts
+        ext = exts[0]
+        self.assertEqual((ext.cuenta, ext.divisa), ('Global Money Account AED', 'AED'))
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('1020000.00'), D('1000000.00')))
+        self.assertEqual(comprobar(ext), [])           # balances and Transaction Summary add up
+        self.assertEqual([(m.fecha, m.importe) for m in ext.movimientos], [
+            ('30/10/2026', D('-16823.16')), ('31/10/2026', D('430.00')),
+            ('31/10/2026', D('-430.00')), ('31/10/2026', D('-3176.84'))])
+        self.assertEqual(ext.movimientos[0].descripcion,
+                         'PAYMENT BY 061-123456-043 TO 1234 5678 9012 3456 REF CARD-03455')
+        self.assertEqual(ext.movimientos[2].descripcion, 'TRANSFER OUT REF 99')   # same day, no date
+        self.assertEqual(ext.movimientos[3].donde.split(',')[0], 'Page 3')
+
+    def test_converted(self):
+        import statements
+        from unittest import mock
+        tmp = Path(tempfile.mkdtemp())
+        pdf, out = tmp / '061-123456_6.pdf', tmp / 'out'
+        pdf.write_bytes(b'%PDF')
+        out.mkdir()
+        log = []
+        with mock.patch.object(statements, 'extract_lines', return_value=list(HSBC_UAE_OCR)), \
+                mock.patch('library.enabled', return_value=False):
+            ok = statements.convert_file(pdf, out, log.append)
+        self.assertTrue(ok, '\n'.join(log))
+        csvs = list(out.glob('*.csv'))
+        self.assertEqual(len(csvs), 1, [p.name for p in csvs])
+        rows = csvs[0].read_text().splitlines()
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(rows[1], '30/10/2026,PAYMENT BY 061-123456-043 TO 1234 5678 9012 3456 REF CARD-03455,-16823.16')
+
+
 class SageDescriptionTests(unittest.TestCase):
     """The CSV Description column must be something Sage imports: ASCII, never empty."""
 

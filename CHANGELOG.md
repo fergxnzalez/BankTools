@@ -1,5 +1,13 @@
 # BankTools – changes
 
+## 3.1.2
+- New built-in reader: HSBC UAE (HSBC Bank Middle East, Premier / Private Banking). These statements
+  are usually scanned: on the Mac they are read with the macOS OCR (3.1.1). Reads "Details of Your
+  Accounts" (one account per name and currency, e.g. "Global Money Account AED"), the balance brought
+  forward, the closing balance and the "Transaction Summary" totals, and checks that every row adds up.
+  Each transaction is its own row, also several on the same day; tables that go on to the next page
+  stay in the same account. The portfolio summary and the credit cards are not read.
+
 ## 3.1.1
 - Scanned PDFs on the Mac: fixed "the OCR could not read them". The OCR no longer depends on an extra
   package: if pyobjc-framework-Vision is not installed (or is still installing in the background),
