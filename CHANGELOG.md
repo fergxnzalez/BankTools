@@ -1,5 +1,11 @@
 # BankTools – changes
 
+## 3.1.5
+- HSBC UAE credit card: transactions dated in September ("17-Sept-26", HSBC writes the month with
+  4 letters) were not read, so those statements did not add up. Now they are.
+- HSBC UAE credit card: a statement with "NO TRANSACTIONS" (opening and outstanding 0.00) is now
+  recognised and accepted (no CSV, nothing to fix) instead of failing with "No transactions found".
+
 ## 3.1.4
 - New built-in reader: HSBC UAE credit card statements (e.g. Emirates Skywards Infinite Credit Card).
   One CSV per card; one row per transaction with the Total Amount in AED (foreign currency fees and

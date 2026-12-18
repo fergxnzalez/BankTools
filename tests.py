@@ -1223,6 +1223,49 @@ class HsbcUaeCardTests(unittest.TestCase):
         [ext] = hsbc_uae_card.leer(rows)
         self.assertTrue(comprobar(ext))
 
+    def test_sept_dates(self):
+        """3.1.5: HSBC writes September as 'Sept' (17-Sept-26): those rows were not read."""
+        from bancos import hsbc_uae_card
+        from bancos.comun import comprobar
+        rows = [r.replace('Aug-26', 'Sept-26') for r in HSBC_UAE_CARD]
+        self.assertTrue(hsbc_uae_card.detectar('\n'.join(rows)))
+        [ext] = hsbc_uae_card.leer(rows)
+        self.assertEqual(comprobar(ext), [])
+        self.assertEqual([(m.fecha, m.importe) for m in ext.movimientos], [
+            ('29/07/2026', D('-178.75')), ('03/09/2026', D('500.00')),
+            ('06/09/2026', D('-10827.50')), ('11/09/2026', D('-1563.46'))])
+        self.assertIsNone(hsbc_uae_card._fecha('01', 'Augt', '26'))     # only 'Sept' has 4 letters
+
+    def test_statement_without_transactions(self):
+        """3.1.5: a card with 'NO TRANSACTIONS' and 0.00 balances is read (no CSV, not an error)."""
+        import tempfile
+        import statements
+        from bancos import BANCOS, hsbc_uae_card
+        from unittest import mock
+        rows = HSBC_UAE_CARD[:8] + [
+            '===== PAGE 2 =====',
+            '      Details of your transactions this month',
+            '      Transaction                                     Original Amount VAT Total Amount',
+            '        Date  Posting Date Transaction Details         (AED)',
+            '                      Opening Balance                       0.00',
+            '                      4321 1234 5678 3346',
+            '                      JOHN A SMITH',
+            '                      NO TRANSACTIONS',
+            '                      -',
+            '                                         Page 2']
+        rows = [r.replace('AED 12,069.71', 'AED 0.00') for r in rows]
+        self.assertIn(hsbc_uae_card, [b for b in BANCOS if b.detectar('\n'.join(rows))])
+        [ext] = hsbc_uae_card.leer(rows)
+        self.assertEqual((ext.movimientos, ext.avisos), ([], []))
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('0.00'), D('0.00')))
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(statements, 'extract_lines', return_value=rows), \
+                mock.patch.object(statements, '_problem') as problem:
+            pdf = Path(tmp) / 'card.pdf'
+            pdf.write_bytes(b'%PDF')
+            self.assertTrue(statements.convert_file(pdf, Path(tmp), log=lambda *a: None))
+            problem.assert_not_called()
+
     def test_custom_card_reader_goes_after(self):
         """A card reader made with Claude ('HSBC Credit Card (custom)') is tried after the built-in ones."""
         import types

@@ -37,7 +37,8 @@ DIVISAS = {"AED", "USD", "EUR", "GBP", "CHF", "JPY", "CNY", "AUD", "CAD", "BHD",
            "INR", "HKD", "SGD", "NZD", "SEK", "NOK", "DKK", "ZAR", "THB", "TRY", "EGP", "PKR", "PHP", "MYR",
            "IDR", "KRW", "TWD", "MXN", "BRL", "PLN", "CZK", "HUF", "RUB", "ILS", "JOD", "LKR", "MAD", "VND"}
 
-_F = r"(?P<d{n}>\d{{1,2}})\s?-\s?(?P<m{n}>[A-Za-z0]{{3}})\s?-\s?(?P<y{n}>\d{{2}}(?:\d{{2}})?)"
+# mes de 3 letras ("Sep") o 4 ("Sept", 3.1.5: HSBC escribe así septiembre)
+_F = r"(?P<d{n}>\d{{1,2}})\s?-\s?(?P<m{n}>[A-Za-z0]{{3}}[A-Za-z]?)\s?-\s?(?P<y{n}>\d{{2}}(?:\d{{2}})?)"
 RE_FECHAS = re.compile(r"^\s*" + _F.format(n=1) + r"\s+" + _F.format(n=2) + r"(?!\d)(?P<resto>.*)$")
 RE_IMP = re.compile(r"(?<![\w.,/])-?\d{1,3}(?:,\d{3})*\.\d{2}(?:\s?(?:CR|DR))?-?(?![\w,]|\.\d)")
 RE_CABECERA = re.compile(r"\bDate\b.*\bTransaction\s*Details\b", re.I)
@@ -53,13 +54,15 @@ RE_TOTAL_P1 = re.compile(r"Statement\s+Date\s*(?:\(\s*\w{1,2}\s*\))?\s*(?P<cur>[
                          r"(?P<cr>\s?CR)?", re.I)
 RE_TOTAL_ACTUAL = re.compile(r"Total\s+\S+\s*\(\s*Current\s+Statement\s*\)", re.I)
 RE_TOTAL_PREVIO = re.compile(r"Total\s+\S+\s*\(\s*Previous", re.I)
+RE_SIN_MOVIMIENTOS = re.compile(r"^\s*NO\s+TRANSACTIONS\s*$", re.M)
 RE_ARABE = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿‎‏]")
 
 
 def detectar(texto: str) -> bool:
     return ("HSBC" in texto.upper() and re.search(r"Credit\s*Card\s+Statement", texto, re.I) is not None
             and RE_CABECERA.search(texto) is not None
-            and re.search(r"^\s*\d{1,2}-[A-Za-z]{3}-\d{2}\s+\d{1,2}-[A-Za-z]{3}-\d{2}\b", texto, re.M) is not None)
+            and (re.search(r"^\s*\d{1,2}-[A-Za-z]{3,4}-\d{2}\s+\d{1,2}-[A-Za-z]{3,4}-\d{2}\b", texto, re.M) is not None
+                 or RE_SIN_MOVIMIENTOS.search(texto) is not None))   # 3.1.5: extracto sin operaciones
 
 
 def _valor(tok: str) -> tuple[Decimal, bool]:
@@ -77,7 +80,10 @@ def _saldo(imp: str, cr) -> Decimal:
 
 
 def _fecha(d: str, m: str, y: str) -> str | None:
-    mes = MESES.get(m.upper().replace("0", "O"))
+    m = m.upper().replace("0", "O")
+    if len(m) == 4 and m != "SEPT":
+        return None
+    mes = MESES.get(m[:3])
     if mes is None:
         return None
     anio = int(y) + (2000 if len(y) == 2 else 0)
