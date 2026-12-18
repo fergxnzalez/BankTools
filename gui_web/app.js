@@ -816,11 +816,12 @@ function banksPage() {
   const fixBtn = h("button", { class: "btn primary", onclick: act(fixReader) }, "Fix with Claude...");
   const readersPanel = h("div", { class: "fill", style: "gap: 12px", hidden: true },
     heading("Bank readers", "Banks BankTools can read. Click ☐ to tick what you have checked.",
-      "Working: tick a bank when its statements convert correctly.\nChecked: tick an account when you have compared its CSV with the PDF (Viewer).\n\nFix with Claude: when a bank converts wrongly. Choose the bank, a PDF and write what is wrong. Only an ANONYMIZED copy of the PDF text is sent, you see it first, and the new reader is tested on the real PDF here. The previous version is kept: 'Restore previous' puts it back.\n\nUnknown bank: when a PDF is not recognised in Convert, it goes to Problems, where Claude can create its reader the same way."),
+      "Working: tick a bank when its statements convert correctly.\nChecked: tick an account when you have compared its CSV with the PDF (Viewer).\n\nFix with Claude: when a bank converts wrongly. Choose the bank, a PDF and write what is wrong.\nNew reader with Claude: choose any PDF (e.g. a credit card statement) and say what document it is, what must be read and, best of all, a few example transactions as they must be in the CSV: they are checked on the real PDF here. Only an ANONYMIZED copy of the PDF text is sent, you see it first, and the new reader is tested on the real PDF here. The previous version is kept: 'Restore previous' puts it back.\n\nUnknown bank: when a PDF is not recognised in Convert, it goes to Problems, where Claude can create its reader the same way."),
     h("div", { class: "card fill", style: "padding: 4px 4px 4px 8px" }, h("div", { class: "table-wrap" },
       h("table", { class: "grid" }, h("thead", {}, h("tr", {}, h("th", {}, "Bank / account"), h("th", { class: "center" }, "OK"), h("th", {}, ""))), rBody))),
     logCard,
-    h("div", { class: "actions" }, fixBtn, h("button", { class: "btn", onclick: act(readerViewer) }, "Open in Viewer"),
+    h("div", { class: "actions" }, fixBtn, h("button", { class: "btn", onclick: act(newReader) }, "New reader with Claude..."),
+      h("button", { class: "btn", onclick: act(readerViewer) }, "Open in Viewer"),
       moreButton([["Restore previous version", restore], ["Refresh", refreshReaders]])));
 
   const el = h("section", { class: "page" }, h("div", { class: "tabs" }, tabProblems, tabReaders), problemsPanel, readersPanel);
@@ -903,14 +904,17 @@ function banksPage() {
     const [p] = selectedProblems(true);
     const info = await api("claude_problem_info", p.pdf);
     if (info.fixable) {
-      const complaint = await ui.prompt("Fix reader", `${info.fixable} - ${info.name}\n\nWhat is wrong (in English). It is anonymized and you see it before anything is sent:`, info.complaint);
-      if (complaint === null) return;
       const choice = await ui.modal("BankTools", `Fix the existing reader?\n\nFix = fix ${info.fixable} (the current version is kept as a backup).\nNew reader = create a NEW reader only for this layout (the existing one stays as it is).`,
         [{ label: "Cancel", value: null }, { label: "New reader", value: "new" }, { label: "Fix", value: "fix", primary: true }]);
       if (!choice) return;
-      if (choice === "fix") return claude(p.pdf, info.fixable, complaint);
+      if (choice === "fix") return claude(p.pdf, info.fixable, info.complaint);
     }
     return claude(p.pdf);
+  }
+  async function newReader() {
+    if (st.busy) return;
+    const pdf = await api("pick_pdf");
+    if (pdf) await claude(pdf);
   }
 
   /* ---- readers */
@@ -979,19 +983,45 @@ function banksPage() {
       pdf = await api("pick_pdf");
       if (!pdf) return;
     }
-    const complaint = await ui.prompt("What is wrong?", `${reader.name} - ${baseName(pdf)}\n\nDescribe the problem in English, e.g. 'a transaction is missing', 'wrong sign', 'description cut':`);
-    if (complaint === null) return;
-    await claude(pdf, reader.name, complaint);
+    await claude(pdf, reader.name);
   }
 
-  /* ---- Claude: review, send, try again with Opus */
+  /* ---- Claude: what the person wants, review, send, try again with Opus */
+  const OUTPUTS = {
+    account: "One row per transaction: date, description and amount (money out negative, money in positive), and the balance after each transaction when the statement shows it.",
+    card: "One row per card transaction: posting date, description and the total amount in the statement currency, fees and VAT included (purchases negative, payments and refunds positive). Skip the summary boxes and the rewards / points sections.",
+    other: "",
+  };
+  async function brief(pdf, fix, complaint) {
+    const guessCard = /card|tarjeta|visa|master|amex/i.test(fix + " " + baseName(pdf));
+    const type = h("select", {}, [["account", "Bank account statement"], ["card", "Credit card statement"], ["other", "Other (describe it below)"]]
+      .map(([k, v]) => h("option", { value: k, selected: k === (guessCard ? "card" : "account") }, v)));
+    const area = (rows, value, placeholder) => { const t = h("textarea", { rows, spellcheck: "false", placeholder, style: "width: 100%; resize: vertical; font: inherit" }); t.value = value; return t; };
+    const output = area(4, OUTPUTS[type.value], "What BankTools must read and how the CSV must look.");
+    type.onchange = () => { if (!output.value.trim() || Object.values(OUTPUTS).includes(output.value)) output.value = OUTPUTS[type.value]; };
+    const expected = area(4, "", "28/07/2026  POS LA BOTIGA DEL PA BARCELONA  -81.73\n05/08/2026  PAYMENT RECEIVED - THANK YOU  500.00 CR");
+    const problem = area(3, complaint || "", "e.g. a transaction is missing on page 3, the payments have the wrong sign, the descriptions are cut");
+    const label = (text, note) => h("div", { style: "margin-top: 10px" }, h("b", {}, text), note ? h("span", { class: "muted" }, "   " + note) : null);
+    const body = h("div", { style: "display: flex; flex-direction: column; gap: 4px; min-width: 620px" },
+      h("div", { class: "muted", style: "white-space: pre-wrap" }, `${fix ? `Fixing ${fix} - ` : ""}${baseName(pdf)}\nWrite in English. It is anonymized like the PDF and you see everything before it is sent.`),
+      fix ? label("What is wrong") : null, fix ? problem : null,
+      label("What document is it?"), type,
+      label("What must be read (the output you need)", "edit it as needed: what to include, skip, which date or amount column..."), output,
+      label("Example transactions (optional, very useful)", "one per line, copied from the PDF: date, description, amount as it must be in the CSV. They are checked on the real PDF here."), expected);
+    const ok = await ui.modal(fix ? "Fix reader with Claude" : "New reader with Claude", body,
+      [{ label: "Cancel", value: false }, { label: "Next: review the text", value: true, primary: true }], { size: "wide", cancel: false });
+    if (!ok) return null;
+    return { complaint: problem.value, brief: { type: type.value, instructions: output.value, expected: expected.value } };
+  }
   async function claude(pdf, fix = "", complaint = "") {
     if (st.busy) return;
-    let prep = await api("claude_prepare", pdf, fix, complaint);
+    const wants = await brief(pdf, fix, complaint);
+    if (!wants) return;
+    let prep = await api("claude_prepare", pdf, fix, wants.complaint, wants.brief);
     if (prep.locked) {
       const { ready } = await unlock([pdf]);
       if (!ready.length) return;
-      prep = await api("claude_prepare", pdf, fix, complaint);
+      prep = await api("claude_prepare", pdf, fix, wants.complaint, wants.brief);
     }
     go("banks", "readers");
     const reviewed = await review(prep);

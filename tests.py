@@ -1145,6 +1145,100 @@ class HsbcUaeTests(unittest.TestCase):
         self.assertEqual(rows[1], '30/10/2026,PAYMENT BY 061-123456-043 TO 1234 5678 9012 3456 REF CARD-03455,-16823.16')
 
 
+# HSBC UAE credit card statement: layout of the client's anonymized text (3.1.4), invented figures that add
+# up: opening 0.00 + 4 operations (one payment CR) = 12,069.71 owed. The table goes on to page 3.
+HSBC_UAE_CARD = [
+    '===== PAGE 1 =====',
+    '     HSBC Bank Middle East Limited                            ﻙﻮﺪﺤﻤﻟﺍ HSBC ﺻﻨﺑ',
+    '      HSBC Emirates Skywards Infinite Credit Card Statement',
+    '     Statement Period: From 03 July 26 to 10 August 26',
+    '                                                  Total Outstanding',
+    '                                                  Statement Date (1) AED 12,069.71',
+    '       Credit Card Number                                   AED 603.49',
+    '       4321-1234-5678-3346',
+    '===== PAGE 2 =====',
+    '         Total Outstanding (Previous                    ( +) New Purchases/Cash Advances/',
+    '               Statement)      (-) Payment/Refunds/Other Credits Other Debits',
+    '               0.00                    500.00                     11,000.00',
+    '       (+) Finance Charges/',
+    '           Interest         (+) Fees       (+) VAT     Total Outstanding (Current Statement)',
+    '             0.00           1,500.00       69.71              12,069.71',
+    '===== PAGE 3 =====',
+    '      Details of your transactions this month                 ﺭﻬﺸﻟﺍ',
+    '      Transaction                                     Original Amount VAT Total Amount',
+    '        Date  Posting Date Transaction Details         ﻲﻠﺻﻷﺍ (AED)',
+    '                      Opening Balance ﻲﺣﺎﺘﺘﻓﻻﺍ                       0.00',
+    '                      4321 1234 5678 3346',
+    '                      JOHN A SMITH',
+    '                      POS - (AP-123)-LA BOTIGA DEL PA EUR 40.00 172.50',
+    '       28-Jul-26 29-Jul-26 BARCELONA ES',
+    '                      EUR/AED 4.3125',
+    '                      FOREIGN CURRENCY TRANSACTION FEE       3.36  0.17',
+    '                      CARD SCHEME FEE (AS PER VISA)          2.59  0.13     178.75',
+    '                      -',
+    '       02-Aug-26 03-Aug-26 PAYMENT RECEIVED - THANK YOU                     500.00CR',
+    '                      -',
+    '                                         Page 3',
+    '===== PAGE 4 =====',
+    '      Transaction                                     Original Amount VAT Total Amount',
+    '        Date  Posting Date Transaction Details         ﻲﻠﺻﻷﺍ (AED)',
+    '                      SHOP DUBAI MALL                                  10,827.50',
+    '       05-Aug-26 06-Aug-26 DUBAI AE',
+    '                      -',
+    '       11-Aug-26 11-Aug-26 ANNUAL FEE PRIMARY        1,500.00 63.46 1,563.46',
+    '                      -',
+    '      Get a complimentary 12-month membership with HSBC. Sign up by 04 December 2026.',
+    '                                         Page 4',
+]
+
+
+class HsbcUaeCardTests(unittest.TestCase):
+    """3.1.4: HSBC UAE credit card statements (the client's Claude reader missed some PDFs)."""
+
+    def test_reader(self):
+        from bancos import BANCOS, hsbc_card, hsbc_uae, hsbc_uae_card
+        from bancos.comun import comprobar
+        text = '\n'.join(HSBC_UAE_CARD)
+        detected = [b for b in BANCOS if b.detectar(text)]
+        self.assertIn(hsbc_uae_card, detected)
+        self.assertNotIn(hsbc_uae, detected)
+        self.assertNotIn(hsbc_card, detected)
+        self.assertFalse(hsbc_uae_card.detectar('\n'.join(HSBC_UAE_OCR)))
+        [ext] = hsbc_uae_card.leer(HSBC_UAE_CARD)
+        self.assertEqual(ext.cuenta, 'Emirates Skywards Infinite Credit Card 3346')
+        self.assertEqual((ext.saldo_inicial, ext.saldo_final), (D('0.00'), D('-12069.71')))
+        self.assertEqual(comprobar(ext), [])
+        self.assertEqual([(m.fecha, m.importe) for m in ext.movimientos], [
+            ('29/07/2026', D('-178.75')), ('03/08/2026', D('500.00')),
+            ('06/08/2026', D('-10827.50')), ('11/08/2026', D('-1563.46'))])
+        self.assertEqual([m.descripcion for m in ext.movimientos], [
+            'POS - (AP-123)-LA BOTIGA DEL PA EUR 40.00 BARCELONA ES', 'PAYMENT RECEIVED - THANK YOU',
+            'SHOP DUBAI MALL DUBAI AE', 'ANNUAL FEE PRIMARY'])
+        self.assertEqual(ext.movimientos[2].donde.split(',')[0], 'Page 4')
+
+    def test_problems_are_reported(self):
+        from bancos import hsbc_uae_card
+        from bancos.comun import comprobar
+        rows = [r for r in HSBC_UAE_CARD if r.strip() != '-']        # no separators: cannot be split
+        [ext] = hsbc_uae_card.leer(rows)
+        self.assertTrue(comprobar(ext))
+
+    def test_custom_card_reader_goes_after(self):
+        """A card reader made with Claude ('HSBC Credit Card (custom)') is tried after the built-in ones."""
+        import types
+        import bancos
+        from unittest import mock
+        custom = types.SimpleNamespace(NOMBRE='HSBC Credit Card (custom)', detectar=lambda t: True)
+        other = types.SimpleNamespace(NOMBRE='Some Bank (custom)', detectar=lambda t: True)
+        with mock.patch('claude_reader.load_custom_readers', return_value=[custom, other]):
+            bancos.recargar()
+            order = list(bancos.BANCOS)
+        bancos.recargar()
+        self.assertEqual(order[0], other)
+        self.assertLess(order.index(bancos.hsbc_uae_card), order.index(custom))
+        self.assertLess(order.index(bancos.hsbc_card), order.index(custom))
+
+
 class SageDescriptionTests(unittest.TestCase):
     """The CSV Description column must be something Sage imports: ASCII, never empty."""
 
@@ -1833,9 +1927,11 @@ class HsbcGluedTextTests(unittest.TestCase):
                 order = list(bancos.BANCOS)
         finally:
             bancos.recargar()
-        self.assertEqual(order[:2], [custom[2], custom[3]])
+        self.assertEqual(order[:1], [custom[3]])
         i = order.index(bancos.hsbc)
         self.assertEqual(order[i + 1:i + 4], [custom[0], custom[1], custom[4]])
+        j = order.index(bancos.hsbc_uae_card)           # HSBC card readers: after the built-in card readers
+        self.assertEqual(order[j + 1], custom[2])
 
     def test_kerned_words_are_not_split(self):
         """A normal PDF (with spaces) whose letters have small gaps ('W' 'ithdrawal') stays as it is."""
@@ -2548,6 +2644,59 @@ class ClaudeReaderTests(unittest.TestCase):
         self.assertEqual(sum(a['n'] for a in result['accounts']), 2)
         files = sorted(p.name for p in next(cr.REQUESTS_DIR.iterdir()).iterdir())
         self.assertIn('sent_1.txt', files)
+
+    def test_check_expected_rows(self):
+        res = {'accounts': [{'rows': [['05/01/2022', '-1084.67'], ['20/01/2022', '3519.88']]}]}
+        check = lambda real: self.cr.check_expected(res, [(real, 'SHOWN')])
+        self.assertEqual(check('05/01/2022 PAYMENT -1,084.67'), [])
+        self.assertEqual(check('PAYMENT 1,084.67'), [])                     # no sign given: any sign
+        self.assertEqual(check('SALARY 3,519.88 CR'), [])
+        self.assertIn('WRONG SIGN', check('PAYMENT 1,084.67 CR')[0])
+        self.assertIn('WRONG SIGN', check('SALARY -3,519.88')[0])
+        self.assertIn('another date', check('7/1/2022 PAYMENT -1,084.67')[0])
+        self.assertIn('NOT in the result', check('FEE 12.00')[0])
+        self.assertEqual(check('no amount here'), [])
+
+    def test_instructions_and_expected_rows_are_sent_anonymized(self):
+        cr = self.cr
+        real, anon_lines, anon, _ = cr.prepare(self.pdf)
+        told = cr.prepare_brief({'type': 'card', 'instructions': 'Payments to JOHN SMITH are money out.',
+                                 'expected': '05/01/2022 PAYMENT TO JOHN SMITH -1084.67\n'
+                                             '21/01/2022 SALARY ACME 3,519.88\n'}, anon)
+        text = '\n'.join(told['lines'])
+        for secret in ('JOHN', 'SMITH', 'ACME', '1,084.67', '1084.67', '3,519.88'):
+            self.assertNotIn(secret, text)
+        self.assertTrue(told['lines'][0].startswith(cr.BRIEF_TYPE_PREFIX + 'Credit card'))
+        self.assertIn('money out', text)
+        self.assertEqual(len(told['expected']), 2)
+        head, rest = cr.split_brief(told['lines'] + anon_lines)
+        self.assertEqual((head, rest), (told['lines'], anon_lines))
+        good = '```python\n' + GOOD_READER.replace('SIGN and ', '') + '```'
+        sent, systems = [], []
+
+        def ask(system, messages):
+            systems.append(system)
+            sent.append(messages[-1]['content'])
+            return good
+        with self.assertRaises(cr.ClaudeError):    # the salary is on the 20th, not the 21st
+            cr.generate_reader(self.pdf, real, anon_lines, anon, 'k', lambda s: None, ask=ask, max_attempts=2,
+                               brief=head, expected=told['expected'])
+        self.assertIn('Instructions from the user', sent[0])
+        self.assertIn(cr.CARD_EXAMPLE_INTRO, systems[0])
+        self.assertIn('with another date', sent[1])
+        everything = '\n'.join(sent)
+        for secret in ('JOHN', 'SMITH', 'ACME', '1,084.67', '3,519.88', '12,852.44'):
+            self.assertNotIn(secret, everything)
+        # the wrong example row deleted in the review -> it is not checked, the reader is saved
+        keep = [l for l in head if 'ACME' not in l and not l.endswith(told['expected'][1][1])]
+        target, _ = cr.generate_reader(self.pdf, real, anon_lines, anon, 'k', lambda s: None, ask=ask,
+                                       brief=keep, expected=told['expected'])
+        self.assertEqual(target.name, 'acme_test_bank.py')
+
+    def test_cut_reply_is_explained(self):
+        with self.assertRaises(self.cr.ClaudeError) as e:
+            self.cr.extract_code('Here it is:\n```python\nimport re\nNOMBRE = "x"')
+        self.assertIn('cut', str(e.exception))
 
 
 class MacAppTests(unittest.TestCase):

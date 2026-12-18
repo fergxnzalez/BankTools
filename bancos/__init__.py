@@ -7,10 +7,11 @@ Los lectores creados con Claude (carpeta custom_readers/) se cargan solos y van 
 
 import re
 
-from . import adcb, citi, citipb, citipb_summary, enbd, hsbc, hsbc_card, hsbc_excel, hsbc_uae, scb, scpb, wio
+from . import (adcb, citi, citipb, citipb_summary, enbd, hsbc, hsbc_card, hsbc_excel, hsbc_uae, hsbc_uae_card,
+               scb, scpb, wio)
 
 # PDF (los de Citi Private Bank antes que citi: todos dicen "CITI"; SC Private Bank antes que scb)
-DE_SERIE = [adcb, enbd, scpb, scb, hsbc_uae, hsbc, hsbc_card, citipb, citipb_summary, citi, wio]
+DE_SERIE = [adcb, enbd, scpb, scb, hsbc_uae, hsbc, hsbc_card, hsbc_uae_card, citipb, citipb_summary, citi, wio]
 # Lectores creados con Claude que ya tienen un lector de serie mejor: se dejan de usar
 SUSTITUIDOS = {nombre for b in DE_SERIE for nombre in getattr(b, "SUSTITUYE", ())}
 BANCOS: list = []
@@ -39,10 +40,20 @@ def recargar() -> None:
         return n.startswith("HSBC") and not re.search(r"CARD|VISA|MASTER|CREDIT", n)
     detras = [b for b in personalizados if _hsbc_cuentas(getattr(b, "NOMBRE", "").removesuffix(" (custom)"))
               and hsbc.NOMBRE not in corregidos]
-    delante = [b for b in personalizados if b not in detras]
+    # 3.1.4: lo mismo con las tarjetas HSBC creadas con Claude ("HSBC Credit Card"...): van detrás de los
+    # lectores de tarjetas de serie (HSBC HK y HSBC Emiratos), y se usan si el de serie no cuadra.
+    def _hsbc_tarjetas(nombre: str) -> bool:
+        n = " ".join(nombre.upper().split())
+        return n.startswith("HSBC") and re.search(r"CARD|VISA|MASTER|CREDIT", n) is not None
+    tarjetas = [b for b in personalizados if _hsbc_tarjetas(getattr(b, "NOMBRE", "").removesuffix(" (custom)"))
+                and not {hsbc_card.NOMBRE, hsbc_uae_card.NOMBRE} & corregidos]
+    delante = [b for b in personalizados if b not in detras and b not in tarjetas]
     serie = [b for b in DE_SERIE if b.NOMBRE not in corregidos]
     i = serie.index(hsbc) + 1 if hsbc in serie else len(serie)
-    BANCOS[:] = delante + serie[:i] + detras + serie[i:]
+    serie = serie[:i] + detras + serie[i:]
+    ultimas = [serie.index(b) for b in (hsbc_card, hsbc_uae_card) if b in serie]
+    j = max(ultimas) + 1 if ultimas else len(serie)
+    BANCOS[:] = delante + serie[:j] + tarjetas + serie[j:]
 
 
 recargar()

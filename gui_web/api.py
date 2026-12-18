@@ -614,7 +614,7 @@ class Api:
         pdfs = [a["pdf"] for a in reader["accounts"] if a.get("pdf") and Path(a["pdf"]).exists()]
         return {"pdf": pdfs[0] if pdfs else ""}
 
-    def claude_prepare(self, pdf, fix_reader="", complaint="") -> dict:
+    def claude_prepare(self, pdf, fix_reader="", complaint="", brief=None) -> dict:
         """Local step (nothing is sent): the anonymized text the person reviews before sending."""
         import claude_reader as cr
         if Path(pdf).suffix.lower() != ".pdf":
@@ -630,13 +630,15 @@ class Api:
         if fix_reader:
             fix = {"module": self._reader(fix_reader)["module"]}
         real, anon_lines, anon, _issues = cr.prepare(Path(pdf), PASSWORDS)
-        shown = "\n".join(anon_lines)
+        told = cr.prepare_brief(brief, anon)    # document type, instructions, example rows (anonymized)
+        head = list(told["lines"])
         if fix is not None:
             fix["complaint"] = cr.prepare_complaint(complaint or "", anon)
-            shown = cr.COMPLAINT_PREFIX + fix["complaint"] + "\n" + shown
+            head.insert(0, cr.COMPLAINT_PREFIX + fix["complaint"])
+        shown = "\n".join(head + anon_lines)
         token = f"c{next(self._ids)}"
         self._claude[token] = {"pdf": str(pdf), "real": real, "anon": anon, "key": key, "fix": fix,
-                               "original": "\n".join(real)}
+                               "original": "\n".join(real), "expected": told["expected"]}
         levels = self.claude_levels()
         return {"token": token, "text": shown, "name": Path(pdf).name, "issues": self.claude_check(token, shown, []),
                 "levels": levels["labels"], "level": levels["current"],
@@ -646,8 +648,15 @@ class Api:
         """What does not look anonymized in the (edited) text."""
         import claude_reader as cr
         item = self._claude[token]
-        return [{"item": it["item"], "count": it["count"], "kind": it["kind"]}
-                for it in cr.find_unsafe(text, item["original"], approved=set(approved or []))]
+        approved = set(approved or [])
+        head, rest = cr.split_brief(str(text).split("\n"))
+        words = cr.FEEDBACK_WORDS | cr.COMPLAINT_WORDS | cr.BRIEF_WORDS   # what the person wrote at the top
+        found: dict = {}
+        for it in (cr.find_unsafe("\n".join(head), item["original"], words, approved) +
+                   cr.find_unsafe("\n".join(rest), item["original"], approved=approved)):
+            key = (it["item"], it["kind"])
+            found[key] = found.get(key, 0) + it["count"]
+        return [{"item": i, "count": n, "kind": k} for (i, k), n in sorted(found.items(), key=lambda x: -x[1])]
 
     def claude_mask(self, text, items) -> str:
         import claude_reader as cr
@@ -667,14 +676,13 @@ class Api:
             cr.save_level(level)            # the next time the same model is proposed
         except Exception:
             pass
-        lines = str(text).split("\n")
+        head, lines = cr.split_brief(str(text).split("\n"))
         fix = dict(item["fix"]) if item["fix"] else None
         if fix:
-            first = lines[0] if lines else ""
-            has = first.startswith(cr.COMPLAINT_PREFIX)
-            fix["complaint"] = first[len(cr.COMPLAINT_PREFIX):] if has else ""
-            lines = lines[1:] if has else lines
-        item.update(lines=lines, approved=approved, fix_now=fix)
+            said = [l[len(cr.COMPLAINT_PREFIX):] for l in head if l.startswith(cr.COMPLAINT_PREFIX)]
+            fix["complaint"] = " ".join(said)
+        item.update(lines=lines, approved=approved, fix_now=fix,
+                    brief=[l for l in head if not l.startswith(cr.COMPLAINT_PREFIX)])
         return self.claude_retry(token, level)
 
     def claude_retry(self, token, level) -> str:
@@ -692,7 +700,8 @@ class Api:
         job.log(f"--- {path.name}" + (f"  (fixing {fix['module'].NOMBRE})" if fix else ""))
         try:
             target, _ = cr.generate_reader(path, item["real"], item["lines"], item["anon"], item["key"], level=level,
-                                           approved=item["approved"], fix=fix, log=job.log)
+                                           approved=item["approved"], fix=fix, log=job.log,
+                                           brief=item.get("brief", []), expected=item.get("expected", []))
         except Exception as exc:
             bank_registry.note_claude(path, f"No reader ({cr.LEVEL_LABELS.get(level, '')}): {exc}")
             job.log(f"Stopped: {exc}")

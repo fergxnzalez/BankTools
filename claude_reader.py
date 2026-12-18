@@ -211,9 +211,24 @@ def models_for_attempts(key: str, level: str, attempts: int) -> list[str]:
     return [pick_model(key, level, models)] * attempts
 
 
+MAX_TOKENS = 32000
+RE_THINKING_MODEL = re.compile(r"claude-(?:opus|sonnet|fable)-(?:4-[6-9]|[5-9])|claude-haiku-[5-9]")
+
+
 def ask_claude(key: str, model: str, system: str, messages: list) -> str:
-    reply = _request("/messages", key, {"model": model, "max_tokens": 16000, "system": system,
-                                        "messages": messages})
+    body = {"model": model, "max_tokens": MAX_TOKENS, "system": system, "messages": messages}
+    if RE_THINKING_MODEL.search(model):
+        # current models: Claude thinks before writing the reader (much better readers)
+        body.update(thinking={"type": "adaptive"}, output_config={"effort": "high"})
+    try:
+        reply = _request("/messages", key, body)
+    except ClaudeError as e:
+        if "error 400" not in str(e) or "thinking" not in body:
+            raise
+        body.pop("thinking"), body.pop("output_config")      # older model / account: plain request
+        reply = _request("/messages", key, body)
+    if reply.get("stop_reason") == "refusal":
+        raise ClaudeError("Claude declined this request. Try again or with another model.")
     return "".join(b.get("text", "") for b in reply.get("content", []) if b.get("type") == "text")
 
 
@@ -337,6 +352,9 @@ def validate_code(source: str) -> None:
 def extract_code(reply: str) -> str:
     blocks = re.findall(r"```(?:python)?\s*\n(.*?)```", reply, re.S)
     if not blocks:
+        if "```" in reply:
+            raise ClaudeError("The reply was cut before the end of the code block (too long). Return a shorter "
+                              "module: no long comments or docstrings.")
         raise ClaudeError("Claude did not return a code block.")
     return max(blocks, key=len)
 
@@ -394,7 +412,8 @@ try:
             "has_balances": e.saldo_inicial is not None or any(m.saldo is not None for m in e.movimientos),
             "errors": comprobar(e),
             "bad_rows": [m.donde for m in e.movimientos if not str(m.descripcion).strip()][:5],
-            "hints": hints(e)})
+            "hints": hints(e),
+            "rows": [[str(m.fecha), str(m.importe)] for m in e.movimientos]})  # local only (expected rows)
 except Exception as exc:
     tb = traceback.extract_tb(exc.__traceback__)
     line = next((f.lineno for f in reversed(tb) if f.filename == sys.argv[2]), None)
@@ -484,6 +503,17 @@ Rules for the output:
 - Time deposit / fixed deposit sections (e.g. "Time Deposits": principal, interest rate, maturity)
   are NOT accounts and NOT transactions: skip them completely.
 - Multi-line descriptions: join them. Skip page headers, footers and legal text.
+- CREDIT CARD statements: charges (purchases, cash, fees, interest, VAT) are NEGATIVE; payments,
+  refunds and credits (often marked "CR") are POSITIVE. The balances are the DEBT, as a negative
+  number: saldo_inicial = minus the previous balance, saldo_final = minus the new/closing balance
+  (a credit balance in favour of the client is positive), so saldo_inicial + sum(importe) ==
+  saldo_final. When a transaction shows an original/foreign amount, fees, VAT and a total, output
+  ONE row with the total in the statement currency (fees and VAT included), unless the user asks
+  otherwise. Use the posting date unless the user asks for the transaction date. Rows of
+  supplementary cards go in the same Extracto unless the statement gives them separate balances.
+- If the user gives instructions (lines "# Document type", "# Instructions from the user",
+  "# Expected transaction"), they come first: follow them. Expected transactions are rows the
+  output must contain (anonymized like the document).
 - If something cannot be understood, add an English message to Extracto.avisos (this blocks the CSV)
   rather than guessing.
 - Allowed imports only: re, decimal, datetime, collections, math, statistics, itertools, functools,
@@ -495,10 +525,17 @@ Reply with the complete module in ONE ```python code block. After it, two short 
 layout you found."""
 
 
-def _system_prompt() -> str:
+CARD_EXAMPLE_INTRO = "\nExample of a CREDIT CARD reader (another bank), for the card rules:\n"
+RE_CARD = re.compile(r"credit\s*card|card\s*(?:number|statement|holder)|tarjeta", re.I)
+
+
+def _system_prompt(card: bool = False) -> str:
     comun = (HERE / "bancos" / "comun.py").read_text(encoding="utf-8")
     comun = comun.split("# --------------------------------------------------------------------------- PDF con contraseña")[0]
     example = (HERE / "bancos" / "adcb.py").read_text(encoding="utf-8").replace("from .comun", "from bancos.comun")
+    if card:
+        example += CARD_EXAMPLE_INTRO + (HERE / "bancos" / "hsbc_uae_card.py").read_text(
+            encoding="utf-8").replace("from .comun", "from bancos.comun")
     return SYSTEM.replace("{comun}", comun).replace("{example}", example)
 
 
@@ -540,14 +577,105 @@ def can_fix(module) -> str:
     return ""
 
 
-def prepare_complaint(text: str, anon) -> str:
-    """The problem described by the client, anonymized like the document (it can contain names or
-    amounts). Shown in the review window before anything is sent."""
+def _client_anonymizer(anon):
+    """Anonymizer for what the person writes: same fake numbers/names as the anonymized document."""
     from anonymize import Anonymizer
     a = Anonymizer()
     a.memory = anon.memory
-    a.allowed |= FEEDBACK_WORDS | COMPLAINT_WORDS
-    return " ".join(a.text(" ".join(str(text).split())).split())
+    a.allowed |= FEEDBACK_WORDS | COMPLAINT_WORDS | BRIEF_WORDS
+    return a
+
+
+def _thousands(text: str) -> str:
+    """12500.00 -> 12,500.00, written like in the statements (so the fake digits are the same)."""
+    return re.sub(r"(?<![\d,.])(-?)(\d{4,})\.(\d{2})(?!\d)",
+                  lambda m: f"{m.group(1)}{int(m.group(2)):,}.{m.group(3)}", text)
+
+
+def prepare_complaint(text: str, anon) -> str:
+    """The problem described by the client, anonymized like the document (it can contain names or
+    amounts). Shown in the review window before anything is sent."""
+    return " ".join(_client_anonymizer(anon).text(_thousands(" ".join(str(text).split()))).split())
+
+
+# ---------------------------------------------------------------- instructions written by the person
+BRIEF_TYPE_PREFIX = "# Document type: "
+BRIEF_PREFIX = "# Instructions from the user: "
+EXPECTED_PREFIX = "# Expected transaction: "
+DOC_TYPES = {"account": "Bank account statement", "card": "Credit card statement", "other": "Other document"}
+BRIEF_WORDS = set("""card cards credit purchase purchases payment payments refund refunds fee fees vat tax charge
+charges posting posted transaction original foreign currency exchange rate holder supplementary primary
+include included including exclude excluded skip ignore section sections summary total totals outstanding
+minimum due previous new output want need needs use used keep separate separately own per as
+please make sure also bank account other document type kind table tables header headers footer
+type amounts rows dates descriptions value cash advance interest annual rewards points miles cashback
+pending reversal reversed chargeback installment instalment plan loan transfer transfers incoming outgoing
+cheque check deposit withdrawal salary standing order direct debit atm pos online merchant country city
+date day month year first second third last column columns left right middle below above under next
+previous only always never when if then where which what instead positive negative sign signs
+plus minus money out in into instructions instruction user expected example examples""".split())
+BRIEF_PREFIXES = (BRIEF_TYPE_PREFIX, BRIEF_PREFIX, EXPECTED_PREFIX)  # + COMPLAINT_PREFIX
+
+
+def prepare_brief(brief: dict | None, anon) -> dict:
+    """What the person wants (document type, instructions, example rows) -> anonymized '# ...' lines
+    shown at the top of the review text, and the example rows (real, anonymized) to check locally."""
+    brief = brief or {}
+    a = _client_anonymizer(anon)
+    clean = lambda t: " ".join(a.text(_thousands(" ".join(str(t).split()))).split())
+    lines, expected = [], []
+    if brief.get("type") in DOC_TYPES:
+        lines.append(BRIEF_TYPE_PREFIX + DOC_TYPES[brief["type"]])
+    for t in str(brief.get("instructions") or "").splitlines():
+        if t.strip():
+            lines.append(BRIEF_PREFIX + clean(t))
+    for t in str(brief.get("expected") or "").splitlines():
+        if t.strip():
+            shown = clean(t)
+            lines.append(EXPECTED_PREFIX + shown)
+            expected.append((t.strip(), shown))
+    return {"lines": lines, "expected": expected}
+
+
+def split_brief(lines: list[str]) -> tuple[list[str], list[str]]:
+    """Reviewed text -> (the '# ...' lines written by the person at the top, the document)."""
+    n = 0
+    while n < len(lines) and lines[n].startswith(BRIEF_PREFIXES + (COMPLAINT_PREFIX,)):
+        n += 1
+    return lines[:n], lines[n:]
+
+
+RE_EXP_AMOUNT = re.compile(r"(?<![\d.,])([-+]?)\s?(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)(\s?(?:CR|DR)\b|-)?", re.I)
+RE_EXP_DATE = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
+
+
+def check_expected(res: dict, expected) -> list[str]:
+    """Example rows given by the person, looked for in the result of the REAL run (locally).
+    The messages only contain the ANONYMIZED version of the row."""
+    from decimal import Decimal
+    rows = [(f, Decimal(i)) for a in res.get("accounts", []) for f, i in a.get("rows", [])]
+    problems = []
+    for real, shown in expected:
+        found = RE_EXP_AMOUNT.findall(real)
+        if not found:
+            continue
+        sign, whole, cents, mark = found[-1]
+        amount = Decimal(f"{whole.replace(',', '')}.{cents}")
+        mark = (mark or "").strip().upper()
+        signed = -amount if sign == "-" or mark in ("DR", "-") else amount if sign == "+" or mark == "CR" else None
+        d = RE_EXP_DATE.search(real)
+        date = f"{int(d.group(1)):02d}/{int(d.group(2)):02d}/{d.group(3)}" if d else None
+        same = [f for f, i in rows if (i == signed if signed is not None else abs(i) == amount)]
+        if same and (date is None or date in same):
+            continue
+        if same:
+            problems.append(f"Expected transaction \"{shown}\": the amount was read but with another date.")
+        elif signed is not None and any(i == -signed for _, i in rows):
+            problems.append(f"Expected transaction \"{shown}\": read with the WRONG SIGN.")
+        else:
+            problems.append(f"Expected transaction \"{shown}\": NOT in the result (missing, or a different "
+                            "amount/column was taken).")
+    return problems
 
 
 COMPLAINT_WORDS = set("""missing transaction transactions row rows wrong sign amount amounts date dates description
@@ -561,15 +689,19 @@ statement statements currencies merged separate separated mixed""".split())
 COMPLAINT_PREFIX = "# Problem reported by the user: "
 HINT_WORDS = set("""real document at amount has wrong sign with opposite matches did change so row probably
 transaction taken from another explain before it missing extra or column line that in anonymized text end
-account calculated closing statement are have raised returned no false detectar leer this of""".split())
+account calculated closing statement are have raised returned no false detectar leer this of
+expected result different read not""".split())
 
 
 def generate_reader(pdf_path, real_lines, anon_lines, anon, key, log=print, ask=None, model=None,
-                    max_attempts=MAX_ATTEMPTS, level=None, approved=(), fix=None) -> tuple[Path, dict]:
+                    max_attempts=MAX_ATTEMPTS, level=None, approved=(), fix=None, brief=(),
+                    expected=()) -> tuple[Path, dict]:
     """Asks Claude for a reader until it works on the anonymized text AND on the real text (locally).
     'ask' (optional) is called to send each request: ask(system, messages) -> reply text.
     fix (optional) = {'module': reader to correct, 'complaint': anonymized problem}: Claude gets the
-    current reader and returns it corrected; the old version is kept in custom_readers/backups/."""
+    current reader and returns it corrected; the old version is kept in custom_readers/backups/.
+    brief: anonymized '# ...' lines written by the person (document type, instructions, example rows).
+    expected: [(real row, anonymized row)] example rows the result must contain (checked locally)."""
     from anonymize import Anonymizer
     original = "\n".join(real_lines)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -581,9 +713,7 @@ def generate_reader(pdf_path, real_lines, anon_lines, anon, key, log=print, ask=
 
     def safe(text: str) -> str:  # any text that may contain real data -> anonymized + verified
         # 12500.00 -> 12,500.00 so the fake digits match the ones in the anonymized document
-        text = re.sub(r"(?<![\d,.])(-?)(\d{4,})\.(\d{2})(?!\d)",
-                      lambda m: f"{m.group(1)}{int(m.group(2)):,}.{m.group(3)}", text)
-        return verify_client_text(feedback_anon.text(text), original, FEEDBACK_WORDS, approved)
+        return verify_client_text(feedback_anon.text(_thousands(text)), original, FEEDBACK_WORDS, approved)
 
     if ask is None:
         level = level or load_level()
@@ -598,25 +728,34 @@ def generate_reader(pdf_path, real_lines, anon_lines, anon, key, log=print, ask=
             used["n"] += 1
             return ask_claude(key, current, system, messages)
 
-    system = _system_prompt()
     document = verify_client_text("\n".join(anon_lines), original, approved=approved)
+    brief = [l for l in brief if l.strip() and not l.startswith(COMPLAINT_PREFIX)]
+    told = verify_client_text("\n".join(brief), original, FEEDBACK_WORDS | COMPLAINT_WORDS | BRIEF_WORDS, approved)
+    shown_expected = {l[len(EXPECTED_PREFIX):] for l in brief if l.startswith(EXPECTED_PREFIX)}
+    expected = [(r, s) for r, s in expected if s in shown_expected]   # rows deleted in the review: not checked
+    card = bool(RE_CARD.search(told) or (not told.startswith(BRIEF_TYPE_PREFIX) and RE_CARD.search(document)))
+    system = _system_prompt(card)
     if approved:
         log(f"Sent as approved by the user (not sensitive): {len(set(approved))} item(s).")
+    if told:
+        log(f"Instructions sent with the text: {len(brief)} line(s)" +
+            (f", {len(expected)} example transaction(s) checked here on the real PDF." if expected else "."))
+    told = ("Instructions from the user (anonymized like the document; follow them):\n" + told + "\n\n") if told else ""
     keep_name = None
     if fix:
         import bank_registry
         keep_name = bank_registry.bank_key(fix["module"].NOMBRE)
         current = bank_registry.reader_source(fix["module"])
         complaint = verify_client_text(fix.get("complaint") or "", original,
-                                       FEEDBACK_WORDS | COMPLAINT_WORDS, approved)
-        messages = [{"role": "user", "content": "Anonymized statement text:\n\n" + document +
+                                       FEEDBACK_WORDS | COMPLAINT_WORDS | BRIEF_WORDS, approved)
+        messages = [{"role": "user", "content": told + "Anonymized statement text:\n\n" + document +
                      "\n\nThis is the CURRENT reader used for this layout:\n```python\n" + current +
                      "```\nProblem reported by the user (anonymized): " + (complaint or "(not described)") +
                      f"\n\nFix the reader. Keep NOMBRE = \"{keep_name}\" and keep everything that already "
                      "works. Return the complete corrected module."}]
     else:
-        messages = [{"role": "user", "content": "Anonymized statement text:\n\n" + document +
-                     "\n\nWrite the reader for this layout."}]
+        messages = [{"role": "user", "content": told + "Anonymized statement text:\n\n" + document +
+                     "\n\nWrite the reader for this layout" + (", following the user's instructions." if told else ".")}]
     CUSTOM_DIR.mkdir(exist_ok=True)
     for attempt in range(1, max_attempts + 1):
         (folder / f"sent_{attempt}.txt").write_text(messages[-1]["content"], encoding="utf-8")
@@ -645,6 +784,7 @@ def generate_reader(pdf_path, real_lines, anon_lines, anon, key, log=print, ask=
                 log("  Works on the anonymized text. Testing on the real PDF here (nothing is sent)...")
                 real = run_reader(candidate, real_lines)
                 raw, clean = _real_problems(real, anon_lines)
+                clean += check_expected(real, expected) if "exception" not in real else []
                 problems = raw + clean
                 if not problems:
                     if target.exists():
@@ -655,8 +795,8 @@ def generate_reader(pdf_path, real_lines, anon_lines, anon, key, log=print, ask=
                     log(f"  Works on the real PDF. Reader saved: custom_readers/{target.name}")
                     return target, real
                 # real data -> anonymized; explanations (anonymized lines) are only verified
-                problems = [safe(p) for p in raw] + [verify_client_text(c, original, FEEDBACK_WORDS | HINT_WORDS,
-                                                                        approved) for c in clean]
+                words = FEEDBACK_WORDS | HINT_WORDS | COMPLAINT_WORDS | BRIEF_WORDS
+                problems = [safe(p) for p in raw] + [verify_client_text(c, original, words, approved) for c in clean]
         for p in problems[:15]:
             log(f"  Problem: {p}")
         if attempt == max_attempts:

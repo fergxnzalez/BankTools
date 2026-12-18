@@ -98,6 +98,11 @@ Supported banks
   Credit Card          account. Purchases and charges are negative, "CR" lines (payments to the card,
                        refunds) positive. Date = post date. The amount in foreign currency stays in
                        the description. Previous balance + transactions = statement balance.
+  HSBC UAE             credit card statement PDF (e.g. Emirates Skywards Infinite Credit Card), one CSV
+  Credit Card          per card ("... Credit Card 1234"). One row per transaction with the Total Amount
+                       in AED (foreign currency fees and VAT included); date = posting date. Purchases
+                       and fees negative, "CR" (payments, refunds) positive. Opening balance + rows =
+                       total outstanding of page 1. Tried before the HSBC card readers made with Claude.
   Wio                  the monthly statement PDF or the bank's CSV, one CSV per account: AED / USD / EUR Current and
                        AED / USD Savings (all savings accounts of a currency joined)
 
@@ -321,6 +326,15 @@ Banks > Readers
   the built-in one. Readers that open the PDF directly (scanned / OCR: Emirates NBD, Standard
   Chartered OCR, Citigold) and CSV-only readers cannot be fixed with Claude.
 - Unknown bank: after a conversion with problems, BankTools offers to create the reader.
+- "New reader with Claude...": choose any PDF (e.g. a credit card statement nobody reads yet).
+- Before the text is shown, a form asks (in English):
+    * what document it is (bank account / credit card / other);
+    * what must be read: filled in for the type, change it as needed (which date, which amount
+      column, what to skip...);
+    * example transactions (optional, the most useful): a few rows copied from the PDF as they must
+      be in the CSV, e.g. "28/07/2026  POS LA BOTIGA  -81.73". They are anonymized like the PDF and
+      ALSO checked on the real PDF here: the reader is not saved until it reads them (amount, sign
+      and date). Delete a row in the review window and it is not checked.
 
 Viewer tab
 - The CSV files of the output folder (newest first), "Open CSV..." for any other, "Open PDF...".
@@ -403,7 +417,7 @@ gui_web\               the window of version 3: index.html, app.css, app.js (the
 gui\                   the classic window (one file per tab): convert_tab, library_tab, viewer_tab, balances_tab, banks_tab,
                        problems_panel, settings_tab, update_bar, anonymize_tab, common
 statements.py          bank statements -> CSV (tries every reader that recognises a PDF)
-bancos\                built-in readers (adcb, enbd, enbd_ia, ia_local, scpb, scb, hsbc, hsbc_card,
+bancos\                built-in readers (adcb, enbd, enbd_ia, ia_local, scpb, scb, hsbc, hsbc_card, hsbc_uae_card,
                        citipb,
                        citipb_summary, citi, wio) and comun.py (balance checks, CSV format)
 library.py             the Library (archive by bank / account / year / month)

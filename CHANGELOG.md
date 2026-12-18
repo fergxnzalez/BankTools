@@ -1,5 +1,21 @@
 # BankTools – changes
 
+## 3.1.4
+- New built-in reader: HSBC UAE credit card statements (e.g. Emirates Skywards Infinite Credit Card).
+  One CSV per card; one row per transaction with the Total Amount in AED (foreign currency fees and
+  VAT included), posting date, purchases negative and payments / refunds (CR) positive. Checked with
+  the opening balance and the total outstanding of the statement. Readers of HSBC cards made with
+  Claude are now tried after the built-in ones.
+- Create / fix a reader with Claude: before the text is shown, a form asks what document it is
+  (bank account / credit card / other), what must be read (filled in for the type) and, optionally,
+  example transactions as they must be in the CSV. Everything is anonymized like the PDF and shown in
+  the review window. The examples are also checked on the real PDF here: the reader is only saved if
+  it reads them with the right amount, sign and date. New button "New reader with Claude..." in
+  Banks > Readers.
+- Better readers from Claude: it now thinks before writing (adaptive thinking, high effort), has
+  room for longer readers, gets the rules for credit cards and an example card reader, and a reply
+  cut before the end is explained to it instead of failing.
+
 ## 3.1.3
 - HSBC UAE: two (or more) transactions on the same date where only the last one shows a balance are
   now all read, each with its own amount. Before, the one without a balance could be lost when the
