@@ -1,5 +1,17 @@
 # BankTools – changes
 
+## 3.1.0
+- Scanned PDFs (pages that are only a picture) are read on the Mac with the text recognizer built
+  into macOS (Apple Vision): no model to download, no server, nothing leaves the Mac. The text is
+  put back in lines and columns like a normal PDF, so Convert, the anonymizer and "Create reader
+  with Claude" all work with it. The Convert log says which pages were read with OCR ([OCR]) and the
+  anonymized text says it in its first lines.
+- The OCR needs the small package pyobjc-framework-Vision: BankTools installs it by itself in the
+  background the first time it opens on a Mac (needs Internet once).
+- On Windows there is no OCR: scanned pages stay without text, as before.
+- A bank still needs its reader: this version only makes the scanned text readable. Anonymize the
+  scanned statement and send the text so its reader can be made.
+
 ## 3.0.9
 - Wio: BankTools now reads the monthly statement PDF itself (before, only the Wio CSV had a built-in
   reader and the PDF said "bank not recognised. A reader for it is needed"). Every account of the PDF

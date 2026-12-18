@@ -13,6 +13,7 @@ import csv
 import io
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pdfplumber
@@ -20,7 +21,8 @@ import pdfplumber
 from bancos import BANCOS, BANCOS_CSV, BANCOS_EXCEL
 from datetime import datetime
 
-from bancos.comun import Extracto, PasswordRequired, abrir_pdf, archivo_oculto, comprobar, escribir_csv, texto_pagina
+from bancos.comun import (Extracto, PasswordRequired, abrir_pdf, archivo_oculto, comprobar, escribir_csv,
+                          texto_pagina, texto_pagina_info)
 
 HERE = Path(__file__).resolve().parent
 INPUT = HERE / "input"
@@ -30,12 +32,16 @@ EXTENSIONS = (".pdf", ".csv", ".xls", ".xlsx")
 EXCEL = (".xls", ".xlsx")
 
 
-def extract_lines(pdf_path: Path, passwords=()) -> list[str]:
+def extract_lines(pdf_path: Path, passwords=(), ocr_pages=None) -> list[str]:
+    """ocr_pages (optional list): gets the numbers of the scanned pages read with the macOS OCR."""
     lines = []
     with abrir_pdf(pdf_path, passwords) as pdf:
         for n, page in enumerate(pdf.pages, start=1):
             lines.append(f"===== PÁGINA {n} =====")  # page marker used by the bank readers
-            lines.extend(texto_pagina(page).splitlines())
+            text, via_ocr = texto_pagina_info(page)
+            if via_ocr and ocr_pages is not None:
+                ocr_pages.append(n)
+            lines.extend(text.splitlines())
     return lines
 
 
@@ -223,16 +229,20 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
                     log(f"  [NOTE] {path.name}: {note}")
             return _save(path, bank, result, output, log, collect=collect, failed_accounts=failed_accounts)
 
+        ocr_pages = []
         try:
-            lines = extract_lines(path, passwords)
+            lines = extract_lines(path, passwords, ocr_pages)
         except PasswordRequired as e:
             log(f"  [ERROR] {e} Add the PDF again and type its password when asked.")
             _problem(path, OTHER_PROBLEM, f"{e} Add the PDF again and type its password.", log)
             return False
+        if ocr_pages:
+            log(f"  [OCR] {path.name}: scanned page(s) {', '.join(map(str, ocr_pages))} read with the macOS OCR.")
         text = "\n".join(lines)
         if not any(l.strip() for l in lines if not l.startswith("=====")):
-            log(f"  [ERROR] {path.name}: the PDF has no text (scanned without OCR?).")
-            _problem(path, OTHER_PROBLEM, "The PDF has no text (scanned without OCR).", log)
+            hint = "" if sys.platform == "darwin" else " Scanned PDFs are read (OCR) only on a Mac."
+            log(f"  [ERROR] {path.name}: the PDF has no text (scanned image without OCR).{hint}")
+            _problem(path, OTHER_PROBLEM, f"The PDF has no text (scanned image without OCR).{hint}", log)
             return False
         if "HSBC" in text.upper():
             # HSBC "Time Deposits" section: removed before any reader sees it (3.0.3), also the

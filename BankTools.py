@@ -169,6 +169,9 @@ def run_classic():
 def main():
     if "--selftest" in sys.argv:
         sys.exit(selftest())
+    if sys.platform == "darwin":        # OCR of scanned PDFs (3.1.0): installed in the background if missing
+        from bancos import ocr
+        threading.Thread(target=ocr.preparar, daemon=True).start()
     if not use_classic():
         if web_available():
             from gui_web import app

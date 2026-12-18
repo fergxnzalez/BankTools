@@ -177,7 +177,27 @@ def _defectos(texto: str) -> tuple[int, int]:
 
 def texto_pagina(page) -> str:
     """Texto de la página con sus posiciones (layout), igual para los lectores y el anonimizador."""
+    return texto_pagina_info(page)[0]
+
+
+def texto_pagina_info(page) -> tuple[str, bool]:
+    """(texto, leído con OCR). Página escaneada (sin texto y con una imagen grande): en el Mac se lee con
+    el OCR de macOS (bancos/ocr.py, 3.1.0); en Windows se queda sin texto, como antes."""
     base = page.extract_text(layout=True) or ""
+    if len("".join(base.split())) < 200:
+        try:
+            from . import ocr
+            if ocr.necesita(page, base):
+                leido = ocr.texto(page)
+                if len(leido.strip()) > len(base.strip()):
+                    # the few digital words of the page go after the OCR text (detection keeps working)
+                    return (leido + "\n" + base if base.strip() else leido), True
+        except Exception:
+            pass
+    return _texto_layout(page, base), False
+
+
+def _texto_layout(page, base: str) -> str:
     pegadas, partidas = _defectos(base)
     palabras = len(re.findall(r"[A-Za-z]{2,}", base))
     if pegadas < 5 or pegadas < 0.03 * palabras:

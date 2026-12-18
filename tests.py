@@ -1767,6 +1767,128 @@ class HsbcGluedTextTests(unittest.TestCase):
         self.assertEqual([i['item'] for i in find_unsafe('MrJohnSmith', 'x')], ['MrJohnSmith'])
 
 
+class OcrTests(unittest.TestCase):
+    """3.1.0: scanned pages read with the macOS OCR (Apple Vision). Vision only exists on a Mac, so here
+    its answer is simulated; the layout and the whole path (convert / anonymize) are real."""
+
+    def test_layout_puts_pieces_in_lines_and_columns(self):
+        from bancos.ocr import colocar
+        piezas = [  # (text, x0, top, x1, bottom) in points; second row slightly crooked
+            ('Date', 36.0, 100.0, 60.0, 110.0), ('Description', 110.0, 100.5, 170.0, 110.5),
+            ('Balance', 450.0, 99.6, 490.0, 109.6),
+            ('15 Jul', 36.0, 120.0, 62.0, 130.0), ('SALARY', 110.0, 121.5, 150.0, 131.5),
+            ('1,000.00', 450.0, 119.0, 490.0, 129.0),
+            ('Total', 36.0, 300.0, 60.0, 310.0),
+        ]
+        lines = colocar(piezas, 595).splitlines()
+        self.assertEqual(len(lines), 4)                     # 2 rows, an empty line for the gap, Total
+        self.assertEqual(lines[0].split(), ['Date', 'Description', 'Balance'])
+        self.assertEqual(lines[1].split(), ['15', 'Jul', 'SALARY', '1,000.00'])
+        self.assertEqual(lines[0].index('Balance'), lines[1].index('1,000.00'))    # same column
+        self.assertEqual(lines[0].index('Description'), lines[1].index('SALARY'))
+        self.assertEqual(lines[2].strip(), '')
+        self.assertEqual(colocar([], 595), '')
+
+    def test_pieces_too_close_keep_a_space(self):
+        from bancos.ocr import colocar
+        line = colocar([('ABCDEFGHIJ', 0.0, 0.0, 30.0, 10.0), ('12.00', 20.0, 0.0, 40.0, 10.0)], 200)
+        self.assertEqual(line.split(), ['ABCDEFGHIJ', '12.00'])
+
+    def _scanned_pdf(self):
+        try:
+            from PIL import Image
+            from reportlab.pdfgen import canvas
+            import pdfplumber  # noqa: F401
+        except ImportError:
+            self.skipTest('reportlab/pdfplumber/Pillow not installed')
+        tmp = Path(tempfile.mkdtemp())
+        Image.new('RGB', (300, 420), 'white').save(tmp / 'scan.png')
+        c = canvas.Canvas(str(tmp / 'scanned.pdf'), pagesize=(595, 842))
+        c.drawImage(str(tmp / 'scan.png'), 0, 0, width=595, height=842)     # page 1: only a photo
+        c.showPage()
+        c.setFont('Helvetica', 9)
+        c.drawString(50, 800, 'Legal notes of the bank, a normal text page')  # page 2: text
+        c.save()
+        return tmp / 'scanned.pdf'
+
+    VISION = [  # what Vision answers: (text, x, y, w, h) normalised, origin at the bottom-left
+        ('Date', 0.06, 0.88, 0.05, 0.012), ('Balance', 0.80, 0.88, 0.08, 0.012),
+        ('15 Jul SALARY', 0.06, 0.86, 0.15, 0.012), ('1,000.00', 0.80, 0.86, 0.08, 0.012),
+    ]
+
+    def test_without_ocr_the_scanned_page_stays_empty(self):
+        import pdfplumber
+        from unittest import mock
+        from bancos import ocr
+        from bancos.comun import texto_pagina_info
+        path = self._scanned_pdf()
+        with mock.patch.object(ocr, 'disponible', return_value=False), pdfplumber.open(path) as pdf:
+            self.assertTrue(ocr.parece_escaneada(pdf.pages[0]))
+            self.assertFalse(ocr.parece_escaneada(pdf.pages[1]))
+            self.assertEqual(texto_pagina_info(pdf.pages[0]), ('', False))
+            self.assertIn('Legal notes', texto_pagina_info(pdf.pages[1])[0])
+
+    def test_scanned_page_is_read_by_convert_and_anonymizer(self):
+        from unittest import mock
+        import anonymize
+        import statements
+        from bancos import ocr
+        path = self._scanned_pdf()
+        with mock.patch.object(ocr, 'disponible', return_value=True), \
+                mock.patch.object(ocr, '_vision', return_value=self.VISION) as vision:
+            pages = []
+            lines = statements.extract_lines(path, ocr_pages=pages)
+            self.assertEqual(pages, [1])
+            self.assertEqual(vision.call_count, 1)         # the text page is not sent to the OCR
+            row = next(l for l in lines if 'SALARY' in l)
+            self.assertEqual(row.split(), ['15', 'Jul', 'SALARY', '1,000.00'])
+            head = next(l for l in lines if 'Balance' in l)
+            self.assertEqual(head.index('Balance'), row.index('1,000.00'))
+            self.assertLess(lines.index(head), lines.index(row))
+            self.assertTrue(any('Legal notes' in l for l in lines))
+            out = anonymize.anonymize_pdf(path, path.with_name('anon.txt'), seed=1)
+        text = out.read_text(encoding='utf-8')
+        self.assertIn('# Scanned pages read with the macOS OCR: [1]', text)
+        self.assertNotIn('Pages without text', text)
+        self.assertIn('Balance', text)
+
+    def test_ocr_failure_does_not_stop_the_conversion(self):
+        from unittest import mock
+        import statements
+        from bancos import ocr
+        path = self._scanned_pdf()
+        with mock.patch.object(ocr, 'disponible', return_value=True), \
+                mock.patch.object(ocr, '_vision', side_effect=RuntimeError('boom')):
+            pages = []
+            lines = statements.extract_lines(path, ocr_pages=pages)
+        self.assertEqual(pages, [])
+        self.assertTrue(any('Legal notes' in l for l in lines))
+
+    def test_which_pages_need_ocr(self):
+        from types import SimpleNamespace
+        from bancos.ocr import necesita
+        def page(cover):
+            return SimpleNamespace(width=595, height=842, images=[
+                {'x0': 0, 'x1': 595 * cover, 'top': 0, 'bottom': 842}] if cover else [])
+        self.assertTrue(necesita(page(1.0), ''))
+        self.assertTrue(necesita(page(0.5), ''))                              # a photo of half a page
+        self.assertTrue(necesita(page(1.0), 'Statement of account  Page 1 of 3'))   # digital stamp on a scan
+        self.assertFalse(necesita(page(0.5), 'Statement of account  Page 1 of 3'))
+        self.assertFalse(necesita(page(0.0), ''))                             # empty page, no image
+        self.assertFalse(necesita(page(1.0), 'x' * 400))                      # a normal page with a background
+
+    def test_vision_package_matches_pyobjc_core(self):
+        from unittest import mock
+        from bancos import ocr
+        with mock.patch('importlib.metadata.version', return_value='11.1'):
+            self.assertEqual(ocr.paquete(), 'pyobjc-framework-Vision==11.1')
+        import sys as _sys
+        if _sys.platform != 'darwin':
+            self.assertFalse(ocr.instalar())               # never tries pip outside a Mac
+        import updater
+        self.assertIn('.ocr_install_tried', updater.KEEP)
+
+
 class HiddenFilesTests(unittest.TestCase):
     def test_mac_metadata_files_are_ignored(self):
         import statements

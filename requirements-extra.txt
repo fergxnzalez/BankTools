@@ -2,3 +2,5 @@
 tkinterdnd2>=0.3.0
 # The window of BankTools 3 (a local web page). Without it, the classic window opens.
 pywebview>=5.0
+# Mac only, NOT listed here: pyobjc-framework-Vision (OCR of scanned pages). bancos/ocr.py installs it
+# by itself with the same version as the pyobjc-core that pywebview already uses (no mixed versions).

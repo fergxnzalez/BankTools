@@ -31,7 +31,7 @@ KEEP = {".venv", "output", "cache", "input", "backups", "allowed_words.txt", "__
         "fx_rates", ".dnd_install_tried", "banktools_error.log", "filter_groups.json",
         "banks_status.json", "app_changes", ".git",
         "library", "library_location.txt", "library_off.txt", "output_mode.txt",
-        "interface_tk.txt", ".web_install_tried"}
+        "interface_tk.txt", ".web_install_tried", ".ocr_install_tried"}
 REQUIREMENTS = ("requirements.txt", "requirements-pdf.txt", "requirements-extra.txt")
 
 

@@ -471,14 +471,16 @@ def anonymize_pdf(source, destination=None, seed=None, passwords=()) -> Path:
         import pdfplumber  # noqa: F401
     except ModuleNotFoundError:
         raise ValueError("PDF support is not installed (pdfplumber). See README: PDF support.")
-    from bancos.comun import abrir_pdf, texto_pagina
+    from bancos.comun import abrir_pdf, texto_pagina_info
     source = Path(source)
     anon = Anonymizer(seed)
     destination = Path(destination) if destination else _anonymous_name(anon, source, ".txt")
-    lines, no_text = [], []
+    lines, no_text, ocr = [], [], []
     with abrir_pdf(source, passwords) as pdf:
         for n, page in enumerate(pdf.pages, start=1):
-            text = texto_pagina(page)
+            text, via_ocr = texto_pagina_info(page)
+            if via_ocr:
+                ocr.append(n)
             if not text.strip():
                 no_text.append(n)
             lines.append(f"===== PÁGINA {n} =====")
@@ -486,8 +488,11 @@ def anonymize_pdf(source, destination=None, seed=None, passwords=()) -> Path:
         info = [f"# Anonymized with BankTools from a {len(pdf.pages)}-page PDF "
                 f"(page size {round(pdf.pages[0].width)} x {round(pdf.pages[0].height)} pt)."
                 if pdf.pages else "# Empty PDF."]
+    if ocr:
+        info.append(f"# Scanned pages read with the macOS OCR: {ocr}")
     if no_text:
-        info.append(f"# Pages without text (scanned images, would need the AI model): {no_text}")
+        where = "the OCR could not read them" if sys.platform == "darwin" else "OCR only works on a Mac"
+        info.append(f"# Pages without text (scanned images, {where}): {no_text}")
     destination.write_text("\n".join(info + lines) + "\n", encoding="utf-8")
     return destination
 

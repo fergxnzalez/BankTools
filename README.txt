@@ -101,6 +101,15 @@ Supported banks
   Wio                  the monthly statement PDF or the bank's CSV, one CSV per account: AED / USD / EUR Current and
                        AED / USD Savings (all savings accounts of a currency joined)
 
+Scanned statements on a Mac (OCR, since 3.1.0)
+- Pages that are only a picture are read with the text recognizer built into macOS (Apple Vision).
+  Nothing to download or set up: BankTools installs the small package it needs the first time it
+  opens on a Mac (Internet needed that once). Nothing leaves the Mac.
+- The text keeps its lines and columns, so the readers, the anonymizer and "Create reader with
+  Claude" use it like a normal PDF. The Convert log shows "[OCR]" for those pages.
+- A bank still needs its reader. For a new scanned bank: anonymize one statement and send the text.
+- On Windows there is no OCR: scanned pages stay without text.
+
 Scanned Emirates NBD statements (local AI)
 - Open LM Studio, load a vision model and set the server to Running (Developer tab,
   http://localhost:1234). Load only that model. Recommended context length: 32768.
