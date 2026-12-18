@@ -1,5 +1,16 @@
 # BankTools – changes
 
+## 3.1.1
+- Scanned PDFs on the Mac: fixed "the OCR could not read them". The OCR no longer depends on an extra
+  package: if pyobjc-framework-Vision is not installed (or is still installing in the background),
+  Apple Vision is used through osascript, which comes with macOS. Nothing to install, no Internet.
+- The OCR was turned off for the whole session if a PDF was opened while its package was still being
+  installed in the background; now it is checked again for every page.
+- Pages scanned as several image strips (no single big picture) and pages with no text at all are
+  now always sent to the OCR.
+- If the OCR still fails, the reason is written in the Convert log and in the anonymized text
+  ("# OCR error: ...").
+
 ## 3.1.0
 - Scanned PDFs (pages that are only a picture) are read on the Mac with the text recognizer built
   into macOS (Apple Vision): no model to download, no server, nothing leaves the Mac. The text is

@@ -230,6 +230,8 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
             return _save(path, bank, result, output, log, collect=collect, failed_accounts=failed_accounts)
 
         ocr_pages = []
+        from bancos import ocr as ocr_mod
+        ocr_mod.ultimo_error = ""
         try:
             lines = extract_lines(path, passwords, ocr_pages)
         except PasswordRequired as e:
@@ -240,7 +242,9 @@ def convert_file(path: Path, output: Path, log=print, passwords=(), collect=None
             log(f"  [OCR] {path.name}: scanned page(s) {', '.join(map(str, ocr_pages))} read with the macOS OCR.")
         text = "\n".join(lines)
         if not any(l.strip() for l in lines if not l.startswith("=====")):
-            hint = "" if sys.platform == "darwin" else " Scanned PDFs are read (OCR) only on a Mac."
+            from bancos import ocr
+            hint = (f" OCR: {ocr.ultimo_error}" if ocr.ultimo_error else "") if sys.platform == "darwin" \
+                else " Scanned PDFs are read (OCR) only on a Mac."
             log(f"  [ERROR] {path.name}: the PDF has no text (scanned image without OCR).{hint}")
             _problem(path, OTHER_PROBLEM, f"The PDF has no text (scanned image without OCR).{hint}", log)
             return False

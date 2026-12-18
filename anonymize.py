@@ -476,6 +476,8 @@ def anonymize_pdf(source, destination=None, seed=None, passwords=()) -> Path:
     anon = Anonymizer(seed)
     destination = Path(destination) if destination else _anonymous_name(anon, source, ".txt")
     lines, no_text, ocr = [], [], []
+    from bancos import ocr as ocr_mod
+    ocr_mod.ultimo_error = ""
     with abrir_pdf(source, passwords) as pdf:
         for n, page in enumerate(pdf.pages, start=1):
             text, via_ocr = texto_pagina_info(page)
@@ -493,6 +495,9 @@ def anonymize_pdf(source, destination=None, seed=None, passwords=()) -> Path:
     if no_text:
         where = "the OCR could not read them" if sys.platform == "darwin" else "OCR only works on a Mac"
         info.append(f"# Pages without text (scanned images, {where}): {no_text}")
+        from bancos import ocr
+        if sys.platform == "darwin" and ocr.ultimo_error:
+            info.append(f"# OCR error: {ocr.ultimo_error}")
     destination.write_text("\n".join(info + lines) + "\n", encoding="utf-8")
     return destination
 

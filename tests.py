@@ -1835,6 +1835,7 @@ class OcrTests(unittest.TestCase):
         from bancos import ocr
         path = self._scanned_pdf()
         with mock.patch.object(ocr, 'disponible', return_value=True), \
+                mock.patch.object(ocr, '_pyobjc', return_value=True), \
                 mock.patch.object(ocr, '_vision', return_value=self.VISION) as vision:
             pages = []
             lines = statements.extract_lines(path, ocr_pages=pages)
@@ -1858,11 +1859,66 @@ class OcrTests(unittest.TestCase):
         from bancos import ocr
         path = self._scanned_pdf()
         with mock.patch.object(ocr, 'disponible', return_value=True), \
-                mock.patch.object(ocr, '_vision', side_effect=RuntimeError('boom')):
+                mock.patch.object(ocr, '_pyobjc', return_value=True), \
+                mock.patch.object(ocr, '_vision', side_effect=RuntimeError('boom')), \
+                mock.patch.object(ocr, '_vision_jxa', side_effect=RuntimeError('osascript: nope')):
             pages = []
             lines = statements.extract_lines(path, ocr_pages=pages)
         self.assertEqual(pages, [])
         self.assertTrue(any('Legal notes' in l for l in lines))
+        self.assertIn('boom', ocr.ultimo_error)              # the reason is kept for the log / .txt
+        self.assertIn('osascript: nope', ocr.ultimo_error)
+
+    def test_without_pyobjc_vision_goes_through_osascript(self):
+        """3.1.1: the client's .txt said 'the OCR could not read them' on every page. Without the
+        pyobjc package (or while it is still installing) Vision is used through osascript."""
+        from unittest import mock
+        import statements
+        from bancos import ocr
+        path = self._scanned_pdf()
+        with mock.patch.object(ocr, 'disponible', return_value=True), \
+                mock.patch.object(ocr, '_pyobjc', return_value=False), \
+                mock.patch.object(ocr, '_vision') as vision, \
+                mock.patch.object(ocr, '_vision_jxa', return_value=self.VISION) as jxa:
+            pages = []
+            lines = statements.extract_lines(path, ocr_pages=pages)
+        self.assertEqual(pages, [1])
+        vision.assert_not_called()
+        self.assertEqual(jxa.call_count, 1)
+        self.assertTrue(any('SALARY' in l for l in lines))
+
+    def test_osascript_answer_is_parsed(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        from bancos import ocr
+        out = SimpleNamespace(returncode=0, stdout='[["15 Jul SALARY",0.06,0.86,0.15,0.012]]\n', stderr='')
+        with mock.patch('subprocess.run', return_value=out) as run:
+            self.assertEqual(ocr._vision_jxa(b'png'), [('15 Jul SALARY', 0.06, 0.86, 0.15, 0.012)])
+        self.assertEqual(run.call_args[0][0][:3], [ocr.OSASCRIPT, '-l', 'JavaScript'])
+        bad = SimpleNamespace(returncode=1, stdout='', stderr='execution error: Vision failed')
+        with mock.patch('subprocess.run', return_value=bad), self.assertRaises(RuntimeError) as e:
+            ocr._vision_jxa(b'png')
+        self.assertIn('Vision failed', str(e.exception))
+
+    def test_anonymized_txt_says_why_the_ocr_failed(self):
+        from unittest import mock
+        from types import SimpleNamespace
+        import anonymize
+        from bancos import ocr
+        path = self._scanned_pdf()
+        with mock.patch.object(ocr, 'disponible', return_value=True), \
+                mock.patch.object(ocr, '_leer', side_effect=RuntimeError('Vision failed: test')), \
+                mock.patch.object(anonymize, 'sys', SimpleNamespace(platform='darwin')):
+            out = anonymize.anonymize_pdf(path, path.with_name('anon.txt'), seed=1)
+        text = out.read_text(encoding='utf-8')
+        self.assertIn('the OCR could not read them', text)
+        self.assertIn('# OCR error: RuntimeError: Vision failed: test', text)
+
+    def test_scan_saved_as_strips_counts_as_scanned(self):
+        from types import SimpleNamespace
+        from bancos.ocr import parece_escaneada
+        strips = [{'x0': 0, 'x1': 595, 'top': i * 84.2, 'bottom': (i + 1) * 84.2} for i in range(10)]
+        self.assertTrue(parece_escaneada(SimpleNamespace(width=595, height=842, images=strips), 0.8))
 
     def test_which_pages_need_ocr(self):
         from types import SimpleNamespace
@@ -1874,7 +1930,7 @@ class OcrTests(unittest.TestCase):
         self.assertTrue(necesita(page(0.5), ''))                              # a photo of half a page
         self.assertTrue(necesita(page(1.0), 'Statement of account  Page 1 of 3'))   # digital stamp on a scan
         self.assertFalse(necesita(page(0.5), 'Statement of account  Page 1 of 3'))
-        self.assertFalse(necesita(page(0.0), ''))                             # empty page, no image
+        self.assertTrue(necesita(page(0.0), ''))           # 3.1.1: no text -> always tried (strips, forms...)
         self.assertFalse(necesita(page(1.0), 'x' * 400))                      # a normal page with a background
 
     def test_vision_package_matches_pyobjc_core(self):
